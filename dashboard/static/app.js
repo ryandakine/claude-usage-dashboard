@@ -2,7 +2,9 @@
   'use strict';
 
   const POLL_MS = 30000;
+  const FETCH_TIMEOUT_MS = 10000;
   const TICK_MS = 1000;
+  const RESIZE_DEBOUNCE_MS = 120;
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   const VALID_ZONES = new Set(['ok', 'cheaper', 'no-helpers', 'stop', 'unknown']);
@@ -44,6 +46,9 @@
     sparklineLegend: document.getElementById('sparkline-legend'),
     totalCost: document.getElementById('total-cost'),
     modelBar: document.getElementById('model-bar'),
+    modelFamiliesSection: document.getElementById('model-families-section'),
+    modelFamilies: document.getElementById('model-families'),
+    modelExactHeading: document.getElementById('model-exact-heading'),
     modelLegend: document.getElementById('model-legend'),
     sessionsCount: document.getElementById('sessions-count'),
     sessionsList: document.getElementById('sessions-list'),
@@ -57,6 +62,9 @@
   let lastFetchMs = null;
   let isUnreachable = false;
   let fetchInFlight = false;
+  let lastSparklineWidth = 0;
+  let lastHeroAvailWidth = 0;
+  let resizeTimerId = null;
 
   function clearNode(node) {
     while (node.firstChild) {
@@ -249,6 +257,34 @@
     }
   }
 
+  function fitHeroPct() {
+    const el = dom.weeklyPct;
+    const parent = el && el.parentElement;
+    if (!el || !parent) {
+      return;
+    }
+    const avail = parent.clientWidth;
+    lastHeroAvailWidth = avail;
+    el.style.fontSize = '';
+    if (avail <= 0) {
+      return;
+    }
+    let curPx = parseFloat(window.getComputedStyle(el).fontSize);
+    if (!isFiniteNum(curPx) || curPx <= 18) {
+      return;
+    }
+    let width = Math.max(el.scrollWidth, el.getBoundingClientRect().width);
+    if (width <= avail) {
+      return;
+    }
+    for (let i = 0; i < 6 && width > avail && curPx > 18; i++) {
+      const nextPx = Math.max(18, Math.floor(curPx * ((avail - 2) / width)));
+      curPx = nextPx < curPx ? nextPx : curPx - 1;
+      el.style.fontSize = curPx + 'px';
+      width = Math.max(el.scrollWidth, el.getBoundingClientRect().width);
+    }
+  }
+
   function renderWeekly(data) {
     const weekly = (data && data.weekly) || {};
     const hosts = Array.isArray(data && data.hosts) ? data.hosts : [];
@@ -270,6 +306,7 @@
 
     dom.staleBadge.hidden = !(stale && !expired);
     dom.weeklyPct.textContent = hasPct ? formatPct(weekly.pct) : '--';
+    fitHeroPct();
 
     // Reading age + source host
     if (expired) {
@@ -380,6 +417,21 @@
     }
   }
 
+  function getSparklineDrawableWidth() {
+    const wrap = dom.sparklineWrap;
+    if (!wrap) {
+      return 300;
+    }
+    const cs = window.getComputedStyle(wrap);
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padR = parseFloat(cs.paddingRight) || 0;
+    const inner = wrap.clientWidth - padL - padR;
+    if (inner > 0) {
+      return Math.max(200, Math.floor(inner));
+    }
+    return Math.max(200, Math.floor(window.innerWidth - 80));
+  }
+
   function renderClimb(data) {
     const weekly = (data && data.weekly) || {};
     const climb = weekly.climb || {};
@@ -412,17 +464,20 @@
     }
 
     if (series.length === 0) {
+      lastSparklineWidth = 0;
       dom.sparklineWrap.appendChild(createEl('p', 'empty-state', 'No weekly readings yet to plot.'));
       return;
     }
 
-    const width = 960;
-    const height = 340;
-    const padLeft = 74;
-    const padRight = 235;
-    const padTop = 32;
+    const width = getSparklineDrawableWidth();
+    lastSparklineWidth = width;
+    const showThreshLabels = width >= 620;
+    const height = showThreshLabels ? 340 : 280;
+    const padLeft = showThreshLabels ? 74 : 66;
+    const padRight = showThreshLabels ? 235 : 14;
+    const padTop = showThreshLabels ? 32 : 26;
     const padBottom = 52;
-    const plotW = width - padLeft - padRight;
+    const plotW = Math.max(80, width - padLeft - padRight);
     const plotH = height - padTop - padBottom;
 
     let minT = isFiniteNum(weekly.window_start) ? weekly.window_start : series[0][0];
@@ -459,6 +514,7 @@
     });
 
     // Horizontal reference gridlines at 0, 25, 50, 100
+    const yLabelOffset = showThreshLabels ? 12 : 10;
     for (const tick of [0, 25, 50, 100]) {
       const y = yOf(tick);
       svg.appendChild(createSvgEl('line', {
@@ -469,7 +525,7 @@
         class: 'svg-grid-line'
       }));
       svg.appendChild(createSvgEl('text', {
-        x: padLeft - 12,
+        x: padLeft - yLabelOffset,
         y: (y + 6).toFixed(1),
         'text-anchor': 'end',
         class: 'svg-axis-label'
@@ -477,21 +533,23 @@
     }
 
     // X-axis start and end labels
-    svg.appendChild(createSvgEl('text', {
+    const startLabel = createSvgEl('text', {
       x: padLeft,
-      y: height - 14,
+      y: height - 12,
       'text-anchor': 'start',
-      class: 'svg-axis-label'
-    }, 'Week start'));
+      class: 'svg-axis-label-x'
+    }, 'Week start');
+    svg.appendChild(startLabel);
 
-    svg.appendChild(createSvgEl('text', {
+    const endLabel = createSvgEl('text', {
       x: padLeft + plotW,
-      y: height - 14,
+      y: height - 12,
       'text-anchor': 'end',
-      class: 'svg-axis-label'
-    }, 'Weekly reset'));
+      class: 'svg-axis-label-x'
+    }, 'Weekly reset');
+    svg.appendChild(endLabel);
 
-    // Three threshold lines + collision-free text labels on the right
+    // Three threshold lines + collision-free text labels on the right (wide widths only)
     const threshSpecs = [
       {
         pct: thresholds[2],
@@ -516,7 +574,7 @@
       }
     ];
 
-    // Enforce minimum 24px vertical gap between adjacent threshold labels
+    // Enforce minimum 26px vertical gap between adjacent threshold labels
     const minLabelGap = 26;
     for (let i = 1; i < threshSpecs.length; i++) {
       if (threshSpecs[i].labelY - threshSpecs[i - 1].labelY < minLabelGap) {
@@ -533,20 +591,22 @@
         y2: y.toFixed(1),
         class: spec.lineClass
       }));
-      // Short leader tick connecting threshold line to its text label
-      svg.appendChild(createSvgEl('line', {
-        x1: padLeft + plotW + 2,
-        y1: y.toFixed(1),
-        x2: padLeft + plotW + 12,
-        y2: (spec.labelY - 5).toFixed(1),
-        class: spec.lineClass
-      }));
-      svg.appendChild(createSvgEl('text', {
-        x: padLeft + plotW + 16,
-        y: spec.labelY.toFixed(1),
-        'text-anchor': 'start',
-        class: spec.labelClass
-      }, spec.label));
+      if (showThreshLabels) {
+        // Short leader tick connecting threshold line to its text label
+        svg.appendChild(createSvgEl('line', {
+          x1: padLeft + plotW + 2,
+          y1: y.toFixed(1),
+          x2: padLeft + plotW + 12,
+          y2: (spec.labelY - 5).toFixed(1),
+          class: spec.lineClass
+        }));
+        svg.appendChild(createSvgEl('text', {
+          x: padLeft + plotW + 16,
+          y: spec.labelY.toFixed(1),
+          'text-anchor': 'start',
+          class: spec.labelClass
+        }, spec.label));
+      }
     }
 
     // Series polyline (neon glow + crisp foreground stroke)
@@ -574,10 +634,48 @@
     }));
 
     dom.sparklineWrap.appendChild(svg);
+
+    // Keep "Week start" and "Weekly reset" from colliding on narrow widths
+    try {
+      const minGap = 14;
+      let sb = startLabel.getBBox();
+      let eb = endLabel.getBBox();
+      if (sb.width > 0 && eb.width > 0 && sb.x + sb.width + minGap > eb.x) {
+        const shiftedX = Math.max(2, Math.floor(eb.x - minGap - sb.width));
+        startLabel.setAttribute('x', String(shiftedX));
+        sb = startLabel.getBBox();
+        if (sb.x + sb.width + minGap > eb.x) {
+          const nextH = height + 24;
+          startLabel.setAttribute('x', String(padLeft));
+          endLabel.setAttribute('y', String(nextH - 10));
+          svg.setAttribute('viewBox', '0 0 ' + width + ' ' + nextH);
+        }
+      }
+    } catch (_e) {
+      // Ignore if SVG is not laid out
+    }
+  }
+
+  function normalizeFamily(family) {
+    if (typeof family === 'string' && family.trim().length > 0) {
+      return family.trim().toLowerCase();
+    }
+    return 'other';
+  }
+
+  function formatFamilyLabel(family) {
+    const norm = normalizeFamily(family);
+    return norm.charAt(0).toUpperCase() + norm.slice(1);
+  }
+
+  function colorForFamily(family) {
+    const key = Object.prototype.hasOwnProperty.call(FAMILY_PALETTES, family) ? family : 'other';
+    return FAMILY_PALETTES[key][0];
   }
 
   function colorForModel(family, familyCounters) {
-    const key = Object.prototype.hasOwnProperty.call(FAMILY_PALETTES, family) ? family : 'other';
+    const norm = normalizeFamily(family);
+    const key = Object.prototype.hasOwnProperty.call(FAMILY_PALETTES, norm) ? norm : 'other';
     const count = familyCounters[key] || 0;
     familyCounters[key] = count + 1;
     const palette = FAMILY_PALETTES[key];
@@ -590,10 +688,13 @@
     dom.totalCost.textContent = 'Total: ' + formatUsd(totalCost);
 
     clearNode(dom.modelBar);
+    clearNode(dom.modelFamilies);
     clearNode(dom.modelLegend);
 
     if (models.length === 0) {
       dom.modelBar.hidden = true;
+      dom.modelFamiliesSection.hidden = true;
+      dom.modelExactHeading.hidden = true;
       dom.modelLegend.appendChild(
         createEl('p', 'empty-state', 'No model usage recorded in this window yet.')
       );
@@ -601,15 +702,64 @@
     }
 
     dom.modelBar.hidden = false;
+    dom.modelFamiliesSection.hidden = false;
+    dom.modelExactHeading.hidden = false;
+
+    // Aggregate per-family cost and share from by_model[]
+    const familyMap = new Map();
+    for (const row of models) {
+      const fam = normalizeFamily(row.family);
+      let entry = familyMap.get(fam);
+      if (!entry) {
+        entry = { family: fam, cost: 0, share: 0, count: 0 };
+        familyMap.set(fam, entry);
+      }
+      entry.cost += isFiniteNum(row.cost) ? Math.max(0, row.cost) : 0;
+      entry.share += isFiniteNum(row.share) ? Math.max(0, row.share) : 0;
+      entry.count += 1;
+    }
+    const families = Array.from(familyMap.values()).sort((a, b) => {
+      if (b.cost !== a.cost) {
+        return b.cost - a.cost;
+      }
+      if (b.share !== a.share) {
+        return b.share - a.share;
+      }
+      return a.family.localeCompare(b.family);
+    });
+
+    for (const fam of families) {
+      const famPct = Math.min(100, Math.max(0, fam.share * 100));
+      const famColor = colorForFamily(fam.family);
+
+      const card = createEl('div', 'family-card');
+      const top = createEl('div', 'family-card-top');
+      const idWrap = createEl('div', 'family-id-wrap');
+      const swatch = createEl('span', 'model-swatch');
+      swatch.style.backgroundColor = famColor;
+      idWrap.appendChild(swatch);
+      idWrap.appendChild(createEl('span', 'family-name', formatFamilyLabel(fam.family)));
+      top.appendChild(idWrap);
+
+      top.appendChild(
+        createEl('span', 'model-numbers', famPct.toFixed(1) + '% · ' + formatUsd(fam.cost))
+      );
+      card.appendChild(top);
+
+      const countLabel = fam.count === 1 ? '1 model' : fam.count + ' models';
+      card.appendChild(createEl('div', 'family-sub', countLabel));
+      dom.modelFamilies.appendChild(card);
+    }
+
     const familyCounters = {};
     const ariaParts = [];
 
     for (const row of models) {
       const share = isFiniteNum(row.share) ? Math.max(0, row.share) : 0;
       const pct = share * 100;
-      const color = colorForModel(row.family || 'other', familyCounters);
+      const familyName = normalizeFamily(row.family);
+      const color = colorForModel(familyName, familyCounters);
       const modelName = row.model || 'unknown';
-      const familyName = row.family || 'other';
 
       ariaParts.push(modelName + ' ' + pct.toFixed(1) + '% (' + formatUsd(row.cost) + ')');
 
@@ -643,7 +793,7 @@
       const sub = createEl('div', 'model-sub');
       const tok = row.tokens || {};
       const tokenText =
-        'Family: ' + familyName +
+        'Family: ' + formatFamilyLabel(familyName) +
         ' · In ' + formatTokens(tok.in) +
         ' · Out ' + formatTokens(tok.out) +
         ' · Cache read ' + formatTokens(tok.cache_read);
@@ -810,8 +960,13 @@
       return;
     }
     fetchInFlight = true;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const resp = await fetch('/api/summary', { cache: 'no-store' });
+      const resp = await fetch('/api/summary', {
+        cache: 'no-store',
+        signal: controller.signal
+      });
       if (!resp.ok) {
         throw new Error('HTTP ' + resp.status);
       }
@@ -833,10 +988,46 @@
         : 'Waiting for server response. Retrying every 30 s.';
       updateRefreshTicker();
     } finally {
+      window.clearTimeout(timeoutId);
       fetchInFlight = false;
     }
   }
 
+  function handleLayoutResize() {
+    const heroParent = dom.weeklyPct && dom.weeklyPct.parentElement;
+    if (heroParent && heroParent.clientWidth !== lastHeroAvailWidth) {
+      fitHeroPct();
+    }
+    if (lastData) {
+      const nextW = getSparklineDrawableWidth();
+      if (nextW !== lastSparklineWidth) {
+        renderClimb(lastData);
+      }
+    }
+  }
+
+  function scheduleLayoutResize() {
+    if (resizeTimerId !== null) {
+      window.clearTimeout(resizeTimerId);
+    }
+    resizeTimerId = window.setTimeout(() => {
+      resizeTimerId = null;
+      handleLayoutResize();
+    }, RESIZE_DEBOUNCE_MS);
+  }
+
+  window.addEventListener('resize', scheduleLayoutResize);
+  if (typeof ResizeObserver === 'function') {
+    const layoutObserver = new ResizeObserver(scheduleLayoutResize);
+    if (dom.sparklineWrap) {
+      layoutObserver.observe(dom.sparklineWrap);
+    }
+    if (dom.weeklyPanel) {
+      layoutObserver.observe(dom.weeklyPanel);
+    }
+  }
+
+  fitHeroPct();
   fetchSummary();
   window.setInterval(fetchSummary, POLL_MS);
   window.setInterval(updateRefreshTicker, TICK_MS);
