@@ -78,7 +78,14 @@
         </div>
         <p class="cost-note">API-price equivalent — a proxy for how fast each model drains the plan, not a bill.</p>
         <div id="model-bar" class="stacked-bar" role="img" aria-label="Model usage split"></div>
-        <div id="model-legend" class="model-legend"></div>
+        <div id="model-families-section" class="model-subsection" hidden>
+          <h3 class="model-subheading">By Model Family</h3>
+          <div id="model-families" class="family-grid"></div>
+        </div>
+        <div id="model-exact-section" class="model-subsection">
+          <h3 id="model-exact-heading" class="model-subheading" hidden>By Exact Model</h3>
+          <div id="model-legend" class="model-legend"></div>
+        </div>
       </section>
 
       <section id="sessions-panel" class="panel" aria-labelledby="sessions-heading">
