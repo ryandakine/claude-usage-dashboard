@@ -1,0 +1,14 @@
+// Waybar module snippet for Claude Weekly Usage (install by hand).
+// 1. Add "custom/claude-usage" to your Waybar modules-right (or modules-left/center) list.
+// 2. Merge this object into ~/.config/waybar/config.jsonc.
+// 3. Replace /path/to/dashboard/readout.py and https://dashboard.example/ with your local path and HTTPS URL.
+{
+  "custom/claude-usage": {
+    "exec": "python3 /path/to/dashboard/readout.py --format waybar",
+    "return-type": "json",
+    "interval": 60,
+    "format": "{}",
+    "tooltip": true,
+    "on-click": "xdg-open https://dashboard.example/"
+  }
+}

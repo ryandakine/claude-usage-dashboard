@@ -1,0 +1,60 @@
+/* Waybar GTK3 CSS snippet for custom/claude-usage (install by hand).
+ * Append to ~/.config/waybar/style.css.
+ * GTK3 CSS has no conic gradients or hue filters; zone-ok animates over solid
+ * background-color stops while keeping bold black text high-contrast.
+ */
+
+@keyframes claude-usage-psychedelic {
+  0%   { background-color: #00ffaa; }
+  20%  { background-color: #00e5ff; }
+  40%  { background-color: #c77dff; }
+  60%  { background-color: #ff66cc; }
+  80%  { background-color: #ffe066; }
+  100% { background-color: #00ffaa; }
+}
+
+#custom-claude-usage {
+  color: #000000;
+  font-weight: bold;
+  padding: 0 10px;
+  margin: 2px 4px;
+  border-radius: 6px;
+  border: 2px solid #000000;
+  background-color: #c77dff;
+}
+
+#custom-claude-usage.zone-ok {
+  background-color: #00ffaa;
+  animation-name: claude-usage-psychedelic;
+  animation-duration: 12s;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+#custom-claude-usage.zone-cheaper {
+  background-color: #ffd60a;
+}
+
+#custom-claude-usage.zone-no-helpers {
+  background-color: #ff9f1c;
+}
+
+#custom-claude-usage.zone-stop {
+  background-color: #ff5c8a;
+}
+
+#custom-claude-usage.zone-unknown {
+  background-color: #c77dff;
+}
+
+#custom-claude-usage.stale {
+  border: 2px dashed #000000;
+}
+
+#custom-claude-usage.offline {
+  border: 2px dotted #000000;
+}
+
+#custom-claude-usage.stale.offline {
+  border: 2px double #000000;
+}

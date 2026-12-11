@@ -1,0 +1,129 @@
+{
+  "generated_at": 1797459000,
+  "thresholds": [70, 90, 93],
+  "weekly": {
+    "pct": 91.0,
+    "zone": "no-helpers",
+    "zone_label": "NO NEW HELPERS",
+    "as_of": 1797447600,
+    "age_s": 11400,
+    "stale": true,
+    "expired": false,
+    "source_host": "desktop-a",
+    "resets_at": 1797620400,
+    "window_start": 1797015600,
+    "projection": {
+      "available": true,
+      "available_at": 1797102000,
+      "landing_pct": 127.4,
+      "landing_zone": "stop",
+      "pace_per_hour": 0.7583,
+      "stop_at": 1797457095,
+      "stop_now": false,
+      "stop_maybe_passed": true
+    },
+    "climb": {
+      "last_1h": 1.0,
+      "last_24h": 19.0
+    },
+    "series": [
+      [1797026400, 2.0],
+      [1797062400, 9.0],
+      [1797098400, 17.5],
+      [1797134400, 25.0],
+      [1797170400, 34.0],
+      [1797206400, 42.5],
+      [1797242400, 51.0],
+      [1797278400, 59.5],
+      [1797314400, 66.0],
+      [1797350400, 72.0],
+      [1797386400, 79.5],
+      [1797422400, 86.0],
+      [1797444000, 90.0],
+      [1797447600, 91.0]
+    ]
+  },
+  "five_hour": {
+    "pct": null,
+    "resets_at": null
+  },
+  "by_model": [
+    {
+      "model": "claude-opus-5-5",
+      "family": "opus",
+      "cost": 188.00,
+      "share": 0.6164,
+      "price_guessed": false,
+      "tokens": {
+        "in": 480000,
+        "out": 3900000,
+        "cache_read": 245000000,
+        "cw_5m": 1300000,
+        "cw_1h": 6200000
+      }
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "family": "sonnet",
+      "cost": 94.50,
+      "share": 0.3098,
+      "price_guessed": false,
+      "tokens": {
+        "in": 1150000,
+        "out": 5200000,
+        "cache_read": 175000000,
+        "cw_5m": 2200000,
+        "cw_1h": 3900000
+      }
+    },
+    {
+      "model": "other",
+      "family": "other",
+      "cost": 22.50,
+      "share": 0.0738,
+      "price_guessed": false,
+      "tokens": {
+        "in": 310000,
+        "out": 900000,
+        "cache_read": 18000000,
+        "cw_5m": 400000,
+        "cw_1h": 500000
+      }
+    }
+  ],
+  "total_cost": 305.00,
+  "sessions_now": [],
+  "hosts": [
+    {
+      "name": "desktop-a",
+      "last_seen": 1797458910,
+      "age_s": 90,
+      "meter_age_s": 11400,
+      "prices_version": "2026-11-03",
+      "stats": {
+        "files_read": 0,
+        "bytes_read": 0,
+        "lines_bad": 0,
+        "lines_skipped_no_key": 0,
+        "run_ms": 48
+      }
+    },
+    {
+      "name": "laptop-b",
+      "last_seen": 1797446400,
+      "age_s": 12600,
+      "meter_age_s": 14400,
+      "prices_version": "2026-11-03",
+      "stats": {
+        "files_read": 1,
+        "bytes_read": 24500,
+        "lines_bad": 0,
+        "lines_skipped_no_key": 1,
+        "run_ms": 112
+      }
+    }
+  ],
+  "warnings": [
+    "Host laptop-b reported from a different weekly window and was excluded from model totals."
+  ]
+}

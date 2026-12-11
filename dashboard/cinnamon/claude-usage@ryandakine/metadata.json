@@ -1,0 +1,6 @@
+{
+  "uuid": "claude-usage@ryandakine",
+  "name": "Claude Weekly Usage",
+  "description": "Shows shared Claude subscription weekly usage and projected landing.",
+  "max-instances": 1
+}

@@ -1,0 +1,40 @@
+{
+  "generated_at": 1797018700,
+  "thresholds": [70, 90, 93],
+  "weekly": {
+    "pct": null,
+    "zone": "unknown",
+    "zone_label": "NO READING",
+    "as_of": null,
+    "age_s": null,
+    "stale": false,
+    "expired": false,
+    "source_host": null,
+    "resets_at": null,
+    "window_start": null,
+    "projection": {
+      "available": false,
+      "available_at": null,
+      "landing_pct": null,
+      "landing_zone": null,
+      "pace_per_hour": null,
+      "stop_at": null,
+      "stop_now": false,
+      "stop_maybe_passed": false
+    },
+    "climb": {
+      "last_1h": null,
+      "last_24h": null
+    },
+    "series": []
+  },
+  "five_hour": {
+    "pct": null,
+    "resets_at": null
+  },
+  "by_model": [],
+  "total_cost": 0.0,
+  "sessions_now": [],
+  "hosts": [],
+  "warnings": []
+}

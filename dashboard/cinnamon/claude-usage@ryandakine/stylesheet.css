@@ -1,0 +1,49 @@
+/* Cinnamon St CSS for claude-usage@ryandakine
+ * St CSS has no keyframes or conic gradients; zone-ok animates via a JS timer
+ * rotating background-gradient-start and background-gradient-end.
+ * Bold black text (#000000) keeps high contrast on every zone background.
+ */
+
+.claude-usage-applet {
+  border-radius: 6px;
+  padding: 2px 8px;
+  margin: 2px 3px;
+  border: 2px solid #000000;
+  background-color: #c77dff;
+  color: #000000;
+}
+
+.claude-usage-applet .applet-label {
+  color: #000000;
+  font-weight: bold;
+}
+
+.claude-usage-zone-ok {
+  background-gradient-direction: horizontal;
+  background-gradient-start: #00ffaa;
+  background-gradient-end: #00e5ff;
+}
+
+.claude-usage-zone-cheaper {
+  background-color: #ffd60a;
+}
+
+.claude-usage-zone-no-helpers {
+  background-color: #ff9f1c;
+}
+
+.claude-usage-zone-stop {
+  background-color: #ff5c8a;
+}
+
+.claude-usage-zone-unknown {
+  background-color: #c77dff;
+}
+
+.claude-usage-stale {
+  border: 2px dashed #000000;
+}
+
+.claude-usage-offline {
+  border: 2px dotted #000000;
+}
