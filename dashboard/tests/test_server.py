@@ -14,7 +14,7 @@ TOKEN='synthetic-test-secret'
 
 
 def snapshot(host='example.invalid',ts=NOW-10,end=END,pct=92):
-    return {'schema':1,'host':host,'prices_version':'2026-11-03','sent_at':NOW,
+    return {'schema':1,'host':host,'prices_version':'2026-12-11','sent_at':NOW,
         'window':{'start':end-604800,'end':end,'guessed':False},
         'meter':{'ts':ts,'pct_7d':pct,'resets_at':end,'pct_5h':None,'resets_5h':None},
         'by_model':[{'model':'claude-opus-5-5','calls':1,'fast_calls':0,'in':100,'out':200,

@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 WEEK = 7 * 86400
-# Contract table, not independently checked: this build disallows external network.
-PRICES_VERSION = '2026-11-03'
+PRICES_VERSION = '2026-12-11'
+# Checked against https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-11.
 PRICES = {
     'claude-fable-5-2': (8, 40, .20), 'claude-fable-5-1': (10, 50, .25),
     'claude-fable-5': (10, 50, 1), 'claude-opus-5-5': (4, 20, .20),
@@ -170,7 +170,7 @@ def validate_snapshot(p, now):
         raise ValueError('invalid schema version')
     string(p['host']); string(p['prices_version'], 64); timestamp(p['sent_at'])
     w = p['window']; obj(w, 'start end guessed')
-    timestamp(w['start']); timestamp(w['end'], True); boolean(w['guessed'])
+    num(w['start'], now-9*86400, now+3600); timestamp(w['end'], True); boolean(w['guessed'])
     if abs(w['end']-w['start']-WEEK) > 1:
         raise ValueError('window must span seven days')
     m = p['meter']

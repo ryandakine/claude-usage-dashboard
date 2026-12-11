@@ -83,6 +83,25 @@ def run(*argv, capture=False):
     return subprocess.run(argv, check=True, text=True, capture_output=capture)
 
 
+def remove_unit(unit, action, user=False):
+    prefix = ('systemctl','--user') if user else ('systemctl',)
+    result = subprocess.run((*prefix,*action,unit), text=True, capture_output=True)
+    if result.returncode:
+        state = run(*prefix,'show',unit,'--property=LoadState','--value',capture=True).stdout.strip()
+        if state == 'not-found': return
+        print(result.stderr, file=sys.stderr, end='')
+        result.check_returncode()
+
+
+def remove_serve(port):
+    result = subprocess.run(('tailscale','serve',f'--https={port}','off'), text=True, capture_output=True)
+    if result.returncode:
+        status = json.loads(run('tailscale','serve','status','--json',capture=True).stdout)
+        if str(port) not in status.get('TCP', {}): return
+        print(result.stderr, file=sys.stderr, end='')
+        result.check_returncode()
+
+
 def atomic_json(path, value, mode=0o600):
     path.parent.mkdir(parents=True,exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix='.usage-', dir=path.parent)
@@ -120,8 +139,8 @@ if part == 'server':
     cfg=json.loads(config_path.read_text()) if config_path.exists() else None
     port=cfg.get('port',args.port) if cfg else args.port
     if args.action:
-        run('tailscale','serve',f'--https={port}','off')
-        run('systemctl','disable','--now','usage-dashboard.service')
+        remove_serve(port)
+        remove_unit('usage-dashboard.service',('disable','--now'))
         unit.unlink(missing_ok=True)
         if destination.exists(): shutil.rmtree(destination)
         run('systemctl','daemon-reload')
@@ -147,8 +166,8 @@ if part == 'server':
 elif part == 'collector':
     service=user_units/'usage-collector.service'; timer=user_units/'usage-collector.timer'
     if args.action:
-        run('systemctl','--user','disable','--now','usage-collector.timer')
-        run('systemctl','--user','stop','usage-collector.service')
+        remove_unit('usage-collector.timer',('disable','--now'),user=True)
+        remove_unit('usage-collector.service',('stop',),user=True)
         service.unlink(missing_ok=True); timer.unlink(missing_ok=True)
         run('systemctl','--user','daemon-reload')
         if user_code.exists(): shutil.rmtree(user_code)
@@ -159,11 +178,16 @@ elif part == 'collector':
         if not token: parser.error('supply the ingest token on stdin')
         copy_runtime(user_code)
         config.mkdir(parents=True,exist_ok=True); config.chmod(0o700)
-        fd,temp=tempfile.mkstemp(prefix='.token-',dir=config)
+        config_path=config/'collector.json'
+        cfg=json.loads(config_path.read_text()) if config_path.exists() else {}
+        cfg.update(server_url=args.server,host=args.host[0])
+        token_path=Path(cfg.get('token_file',config/'token'))
+        token_path.parent.mkdir(parents=True,exist_ok=True)
+        fd,temp=tempfile.mkstemp(prefix='.token-',dir=token_path.parent)
         with os.fdopen(fd,'w') as f:
             os.fchmod(f.fileno(),0o600); f.write(token+'\n')
-        os.replace(temp,config/'token')
-        atomic_json(config/'collector.json',dict(server_url=args.server,host=args.host[0]))
+        os.replace(temp,token_path)
+        atomic_json(config_path,cfg)
         user_units.mkdir(parents=True,exist_ok=True)
         for name in ('usage-collector.service','usage-collector.timer'):
             shutil.copyfile(source/'systemd'/name,user_units/name)
@@ -195,6 +219,17 @@ else:
             next_id=max([next_id]+[i+1 for i in used])
             orders=[int(e.split(':')[2]) for e in entries if e.startswith('panel1:right:') and e.split(':')[2].isdigit()]
             order=max(orders,default=-1)+1
+            for anchor in ('calendar@cinnamon.org','cornerbar@cinnamon.org'):
+                positions=[int(e.split(':')[2]) for e in entries if e.startswith('panel1:right:')
+                           and len(e.split(':'))==5 and e.split(':')[3]==anchor and e.split(':')[2].isdigit()]
+                if positions:
+                    order=min(positions)
+                    break
+            for i,entry in enumerate(entries):
+                parts=entry.split(':')
+                if entry.startswith('panel1:right:') and parts[2].isdigit() and int(parts[2])>=order:
+                    parts[2]=str(int(parts[2])+1)
+                    entries[i]=':'.join(parts)
             entries.append(f'panel1:right:{order}:{uuid}:{next_id}')
             run('gsettings','set','org.cinnamon','enabled-applets',repr(entries))
             run('gsettings','set','org.cinnamon','next-applet-id',str(next_id+1))

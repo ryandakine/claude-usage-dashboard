@@ -59,7 +59,7 @@ def read_meter(path):
             return None
         if five is not None and (not isinstance(five, dict) or not number(five.get('used_percentage'))
                 or not 0 <= five['used_percentage'] <= 100 or not number(five.get('resets_at'))):
-            return None
+            five = None
         return {'ts': d['ts'], 'pct_7d': seven['used_percentage'], 'resets_at': seven['resets_at'],
                 'pct_5h': five['used_percentage'] if five else None,
                 'resets_5h': five['resets_at'] if five else None}
@@ -124,6 +124,7 @@ def _snapshot(db, config, now, start, end, guessed, meter, stats):
         row['cost'] = round(row['cost'], 2)
     top = sorted(sessions.values(), key=lambda s: (-s['cost'], s['id']))[:10]
     for s in top:
+        s['id'] = ''.join(ch for ch in s['id'] if ch.isprintable())[:256] or 'unknown'
         s.update(models=sorted(s['models']), cost=round(s['cost'], 2), helper_cost=round(s['helper_cost'], 2))
     return dict(schema=1, host=config['host'], prices_version=core.PRICES_VERSION, sent_at=now,
                 window=dict(start=start, end=end, guessed=guessed), meter=meter,
@@ -138,7 +139,11 @@ def collect(config, state_dir, now=None):
     try:
         meter = read_meter(config['meter_file'])
         old = db.execute("SELECT value FROM state WHERE key='resets_at'").fetchone()
+        if meter and meter['resets_at'] > now+core.WEEK+3600:
+            meter = None
         end = meter['resets_at'] if meter else (old[0] if old else None)
+        if end is not None and end > now+core.WEEK+3600:
+            end = None
         guessed = end is None
         if guessed:
             end = now
@@ -153,6 +158,8 @@ def collect(config, state_dir, now=None):
         if meter and (not now-9*86400 <= meter['ts'] <= now+300
                 or not now-9*86400 <= meter['resets_at'] <= now+core.WEEK+3600):
             meter = None
+        if meter and meter['resets_5h'] is not None and not now-9*86400 <= meter['resets_5h'] <= now+core.WEEK+3600:
+            meter.update(pct_5h=None, resets_5h=None)
         stats = dict(files_read=0, bytes_read=0, lines_bad=0, lines_skipped_no_key=0, run_ms=0)
         for path in sorted(Path(config['projects_dir']).rglob('*.jsonl')):
             try:
