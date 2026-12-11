@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Claude Weekly Usage</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23ff0099'/%3E%3Cstop offset='50%25' stop-color='%2300ffaa'/%3E%3Cstop offset='100%25' stop-color='%23ffe600'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0914' stroke='url(%23g)' stroke-width='6'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='32' fill='%2300ffaa'%3E%25%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body class="zone-unknown">
+  <div class="psychedelic-bg" aria-hidden="true"></div>
+
+  <div class="page-shell">
+    <header class="top-bar panel">
+      <div class="top-bar-title">
+        <h1>Claude Weekly Usage</h1>
+      </div>
+      <div class="top-bar-status" aria-live="polite">
+        <span id="refresh-status" class="status-pill">Loading...</span>
+      </div>
+    </header>
+
+    <div id="unreachable-banner" class="panel banner-unreachable" role="alert" hidden>
+      <strong class="banner-title">Server unreachable</strong>
+      <span id="unreachable-detail" class="banner-detail">Showing last received data. Retrying every 30 s.</span>
+    </div>
+
+    <main class="dashboard-stack">
+      <section id="weekly-panel" class="panel weekly-panel" aria-labelledby="weekly-heading">
+        <div class="weekly-header">
+          <h2 id="weekly-heading" class="section-kicker">Weekly Plan Limit</h2>
+          <div class="badge-row">
+            <span id="zone-badge" class="zone-badge">NO READING</span>
+            <span id="stale-badge" class="stale-badge" hidden>STALE READING</span>
+          </div>
+        </div>
+
+        <div class="hero-row">
+          <p id="weekly-pct" class="hero-pct" aria-label="Weekly usage percentage">--</p>
+          <div class="hero-meta">
+            <p id="weekly-as-of" class="meta-line">Waiting for the first reading</p>
+            <p id="weekly-reset" class="meta-line meta-muted" hidden></p>
+          </div>
+        </div>
+
+        <div id="projection-box" class="projection-box">
+          <p id="projection-primary" class="projection-primary">Waiting for the first reading.</p>
+          <p id="projection-stop" class="projection-stop" hidden></p>
+        </div>
+
+        <div id="thresholds-bar" class="thresholds-summary" aria-label="Zone thresholds"></div>
+      </section>
+
+      <section id="five-hour-panel" class="panel five-hour-panel" aria-labelledby="five-hour-heading">
+        <div class="five-hour-row">
+          <h2 id="five-hour-heading" class="inline-heading">5-hour window</h2>
+          <p id="five-hour-text" class="five-hour-text">No reading</p>
+        </div>
+        <div id="five-hour-track" class="meter-track" role="progressbar" aria-label="5-hour window usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
+          <div id="five-hour-fill" class="meter-fill"></div>
+        </div>
+      </section>
+
+      <section id="climb-panel" class="panel" aria-labelledby="climb-heading">
+        <div class="panel-header">
+          <h2 id="climb-heading">Weekly Climb</h2>
+          <p id="climb-deltas" class="climb-deltas">Last hour: n/a · Last 24 h: n/a</p>
+        </div>
+        <div id="sparkline-wrap" class="sparkline-wrap"></div>
+        <div id="sparkline-legend" class="chart-legend" aria-label="Chart thresholds"></div>
+      </section>
+
+      <section id="models-panel" class="panel" aria-labelledby="models-heading">
+        <div class="panel-header">
+          <h2 id="models-heading">This Week by Model</h2>
+          <p id="total-cost" class="cost-total">Total: $0.00</p>
+        </div>
+        <p class="cost-note">API-price equivalent — a proxy for how fast each model drains the plan, not a bill.</p>
+        <div id="model-bar" class="stacked-bar" role="img" aria-label="Model usage split"></div>
+        <div id="model-legend" class="model-legend"></div>
+      </section>
+
+      <section id="sessions-panel" class="panel" aria-labelledby="sessions-heading">
+        <div class="panel-header">
+          <h2 id="sessions-heading">Sessions Using the Most (Last Hour)</h2>
+          <span id="sessions-count" class="count-pill">0 active</span>
+        </div>
+        <div id="sessions-list" class="sessions-list"></div>
+      </section>
+
+      <section id="hosts-panel" class="panel" aria-labelledby="hosts-heading">
+        <div class="panel-header">
+          <h2 id="hosts-heading">Machines</h2>
+          <span id="hosts-count" class="count-pill">0 reporting</span>
+        </div>
+        <div id="hosts-list" class="hosts-list"></div>
+      </section>
+
+      <section id="warnings-panel" class="panel panel-warnings" aria-labelledby="warnings-heading" hidden>
+        <div class="panel-header">
+          <h2 id="warnings-heading">Warnings</h2>
+        </div>
+        <ul id="warnings-list" class="warnings-list"></ul>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

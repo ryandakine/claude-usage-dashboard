@@ -1,0 +1,172 @@
+{
+  "generated_at": 1797411840,
+  "thresholds": [70, 90, 93],
+  "weekly": {
+    "pct": 74.0,
+    "zone": "cheaper",
+    "zone_label": "SWITCH TO CHEAPER MODELS",
+    "as_of": 1797411600,
+    "age_s": 240,
+    "stale": false,
+    "expired": false,
+    "source_host": "desktop-a",
+    "resets_at": 1797620400,
+    "window_start": 1797015600,
+    "projection": {
+      "available": true,
+      "available_at": 1797102000,
+      "landing_pct": 113.0,
+      "landing_zone": "stop",
+      "pace_per_hour": 0.6727,
+      "stop_at": 1797513276,
+      "stop_now": false,
+      "stop_maybe_passed": false
+    },
+    "climb": {
+      "last_1h": 2.5,
+      "last_24h": 18.0
+    },
+    "series": [
+      [1797022800, 1.0],
+      [1797048000, 5.0],
+      [1797073200, 10.5],
+      [1797098400, 16.0],
+      [1797123600, 21.5],
+      [1797148800, 27.0],
+      [1797174000, 32.5],
+      [1797199200, 38.0],
+      [1797224400, 42.5],
+      [1797249600, 47.0],
+      [1797274800, 51.0],
+      [1797300000, 54.5],
+      [1797325200, 56.0],
+      [1797350400, 61.5],
+      [1797375600, 67.0],
+      [1797408000, 71.5],
+      [1797411600, 74.0]
+    ]
+  },
+  "five_hour": {
+    "pct": 62.0,
+    "resets_at": 1797422400
+  },
+  "by_model": [
+    {
+      "model": "claude-opus-5-5",
+      "family": "opus",
+      "cost": 162.50,
+      "share": 0.5625,
+      "price_guessed": false,
+      "tokens": {
+        "in": 430000,
+        "out": 3320000,
+        "cache_read": 215000000,
+        "cw_5m": 1200000,
+        "cw_1h": 5400000
+      }
+    },
+    {
+      "model": "claude-fable-5-2",
+      "family": "fable",
+      "cost": 68.20,
+      "share": 0.2361,
+      "price_guessed": false,
+      "tokens": {
+        "in": 125000,
+        "out": 980000,
+        "cache_read": 64000000,
+        "cw_5m": 250000,
+        "cw_1h": 890000
+      }
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "family": "sonnet",
+      "cost": 47.90,
+      "share": 0.1658,
+      "price_guessed": false,
+      "tokens": {
+        "in": 610000,
+        "out": 2650000,
+        "cache_read": 91000000,
+        "cw_5m": 1100000,
+        "cw_1h": 2100000
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "family": "haiku",
+      "cost": 10.30,
+      "share": 0.0357,
+      "price_guessed": false,
+      "tokens": {
+        "in": 2100000,
+        "out": 7400000,
+        "cache_read": 95000000,
+        "cw_5m": 2800000,
+        "cw_1h": 0
+      }
+    }
+  ],
+  "total_cost": 288.90,
+  "sessions_now": [
+    {
+      "host": "desktop-a",
+      "id": "00000000-0000-4000-8000-000000000201",
+      "project": "audit-pipeline",
+      "models": ["claude-opus-5-5", "claude-fable-5-2"],
+      "cost": 11.40,
+      "helper_share": 0.68,
+      "last": 1797411780
+    },
+    {
+      "host": "laptop-b",
+      "id": "00000000-0000-4000-8000-000000000202",
+      "project": "cli-refactor",
+      "models": ["claude-sonnet-5-5"],
+      "cost": 3.75,
+      "helper_share": 0.12,
+      "last": 1797411420
+    },
+    {
+      "host": "desktop-a",
+      "id": "00000000-0000-4000-8000-000000000203",
+      "project": "test-harness",
+      "models": ["claude-sonnet-5-5", "claude-haiku-5-5"],
+      "cost": 1.85,
+      "helper_share": 0.35,
+      "last": 1797410900
+    }
+  ],
+  "hosts": [
+    {
+      "name": "desktop-a",
+      "last_seen": 1797411790,
+      "age_s": 50,
+      "meter_age_s": 240,
+      "prices_version": "2026-11-03",
+      "stats": {
+        "files_read": 9,
+        "bytes_read": 492000,
+        "lines_bad": 1,
+        "lines_skipped_no_key": 0,
+        "run_ms": 510
+      }
+    },
+    {
+      "name": "laptop-b",
+      "last_seen": 1797411540,
+      "age_s": 300,
+      "meter_age_s": 600,
+      "prices_version": "2026-11-03",
+      "stats": {
+        "files_read": 3,
+        "bytes_read": 118000,
+        "lines_bad": 0,
+        "lines_skipped_no_key": 2,
+        "run_ms": 210
+      }
+    }
+  ],
+  "warnings": []
+}

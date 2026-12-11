@@ -1,0 +1,843 @@
+(() => {
+  'use strict';
+
+  const POLL_MS = 30000;
+  const TICK_MS = 1000;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  const VALID_ZONES = new Set(['ok', 'cheaper', 'no-helpers', 'stop', 'unknown']);
+  const DEFAULT_ZONE_LABELS = {
+    'ok': 'OK',
+    'cheaper': 'SWITCH TO CHEAPER MODELS',
+    'no-helpers': 'NO NEW HELPERS',
+    'stop': 'HARD STOP',
+    'unknown': 'NO READING'
+  };
+
+  // High-luminance psychedelic colors (all >= 7:1 contrast against #06050b dark ink)
+  const FAMILY_PALETTES = {
+    opus: ['#ff55d8', '#ff85e8', '#ffa8f0'],
+    sonnet: ['#00e5ff', '#5ceeff', '#99f5ff'],
+    fable: ['#ffe033', '#fff066', '#ffbf3f'],
+    haiku: ['#39ff88', '#7dffb0', '#b2ffd0'],
+    other: ['#b58cff', '#d2b3ff', '#ff9e57']
+  };
+
+  const dom = {
+    refreshStatus: document.getElementById('refresh-status'),
+    unreachableBanner: document.getElementById('unreachable-banner'),
+    unreachableDetail: document.getElementById('unreachable-detail'),
+    weeklyPanel: document.getElementById('weekly-panel'),
+    zoneBadge: document.getElementById('zone-badge'),
+    staleBadge: document.getElementById('stale-badge'),
+    weeklyPct: document.getElementById('weekly-pct'),
+    weeklyAsOf: document.getElementById('weekly-as-of'),
+    weeklyReset: document.getElementById('weekly-reset'),
+    projectionPrimary: document.getElementById('projection-primary'),
+    projectionStop: document.getElementById('projection-stop'),
+    thresholdsBar: document.getElementById('thresholds-bar'),
+    fiveHourText: document.getElementById('five-hour-text'),
+    fiveHourTrack: document.getElementById('five-hour-track'),
+    fiveHourFill: document.getElementById('five-hour-fill'),
+    climbDeltas: document.getElementById('climb-deltas'),
+    sparklineWrap: document.getElementById('sparkline-wrap'),
+    sparklineLegend: document.getElementById('sparkline-legend'),
+    totalCost: document.getElementById('total-cost'),
+    modelBar: document.getElementById('model-bar'),
+    modelLegend: document.getElementById('model-legend'),
+    sessionsCount: document.getElementById('sessions-count'),
+    sessionsList: document.getElementById('sessions-list'),
+    hostsCount: document.getElementById('hosts-count'),
+    hostsList: document.getElementById('hosts-list'),
+    warningsPanel: document.getElementById('warnings-panel'),
+    warningsList: document.getElementById('warnings-list')
+  };
+
+  let lastData = null;
+  let lastFetchMs = null;
+  let isUnreachable = false;
+  let fetchInFlight = false;
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function createEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined && text !== null) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  function createSvgEl(tag, attrs, text) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [key, val] of Object.entries(attrs)) {
+        node.setAttribute(key, String(val));
+      }
+    }
+    if (text !== undefined && text !== null) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  function safeZone(z) {
+    return VALID_ZONES.has(z) ? z : 'unknown';
+  }
+
+  function zoneLabel(z, provided) {
+    if (typeof provided === 'string' && provided.trim().length > 0) {
+      return provided.trim();
+    }
+    return DEFAULT_ZONE_LABELS[safeZone(z)] || 'NO READING';
+  }
+
+  function isFiniteNum(v) {
+    return typeof v === 'number' && Number.isFinite(v);
+  }
+
+  function formatPct(v, decimals) {
+    if (!isFiniteNum(v)) {
+      return '--';
+    }
+    if (typeof decimals === 'number') {
+      return v.toFixed(decimals) + '%';
+    }
+    const rounded = Math.round(v * 10) / 10;
+    return (Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)) + '%';
+  }
+
+  function formatSignedPct(v) {
+    if (!isFiniteNum(v)) {
+      return 'n/a';
+    }
+    const sign = v >= 0 ? '+' : '';
+    const rounded = Math.round(v * 10) / 10;
+    return sign + (Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)) + '%';
+  }
+
+  function formatUsd(v) {
+    if (!isFiniteNum(v)) {
+      return '$0.00';
+    }
+    return '$' + v.toFixed(2);
+  }
+
+  function formatAge(seconds) {
+    if (!isFiniteNum(seconds)) {
+      return 'unknown time ago';
+    }
+    const s = Math.max(0, Math.floor(seconds));
+    if (s < 60) {
+      return s + ' s ago';
+    }
+    const mins = Math.floor(s / 60);
+    if (mins < 60) {
+      return mins + ' min ago';
+    }
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    if (hrs < 24) {
+      return remMins > 0 ? hrs + ' h ' + remMins + ' min ago' : hrs + ' h ago';
+    }
+    const days = Math.floor(hrs / 24);
+    const remHrs = hrs % 24;
+    return remHrs > 0 ? days + ' d ' + remHrs + ' h ago' : days + ' d ago';
+  }
+
+  function formatBytes(bytes) {
+    if (!isFiniteNum(bytes) || bytes <= 0) {
+      return '0 B';
+    }
+    if (bytes < 1024) {
+      return Math.round(bytes) + ' B';
+    }
+    if (bytes < 1024 * 1024) {
+      return (bytes / 1024).toFixed(1) + ' KB';
+    }
+    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function formatTokens(n) {
+    if (!isFiniteNum(n) || n <= 0) {
+      return '0';
+    }
+    if (n >= 1000000) {
+      return (n / 1000000).toFixed(1) + 'M';
+    }
+    if (n >= 1000) {
+      return (n / 1000).toFixed(0) + 'K';
+    }
+    return String(Math.round(n));
+  }
+
+  function formatApproxDayHour(epochSec) {
+    if (!isFiniteNum(epochSec)) {
+      return 'unknown time';
+    }
+    const d = new Date(epochSec * 1000);
+    const rounded = new Date(Math.round(d.getTime() / 3600000) * 3600000);
+    const weekday = rounded.toLocaleDateString(undefined, { weekday: 'short' });
+    const hourStr = rounded.toLocaleTimeString(undefined, { hour: 'numeric' });
+    return weekday + ' about ' + hourStr;
+  }
+
+  function formatFullDateTime(epochSec) {
+    if (!isFiniteNum(epochSec)) {
+      return 'unknown time';
+    }
+    const d = new Date(epochSec * 1000);
+    return d.toLocaleString(undefined, {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  }
+
+  function formatShortTime(epochSec) {
+    if (!isFiniteNum(epochSec)) {
+      return 'unknown time';
+    }
+    const d = new Date(epochSec * 1000);
+    return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function elapsedSinceFetchSec() {
+    if (lastFetchMs === null) {
+      return 0;
+    }
+    return Math.max(0, Math.floor((Date.now() - lastFetchMs) / 1000));
+  }
+
+  function getThresholds(data) {
+    const t = Array.isArray(data && data.thresholds) ? data.thresholds : [];
+    const t0 = isFiniteNum(t[0]) ? t[0] : 70;
+    const t1 = isFiniteNum(t[1]) ? t[1] : 90;
+    const t2 = isFiniteNum(t[2]) ? t[2] : 93;
+    return [t0, t1, t2];
+  }
+
+  function updateBodyZone(zone) {
+    const z = safeZone(zone);
+    for (const candidate of VALID_ZONES) {
+      document.body.classList.remove('zone-' + candidate);
+    }
+    document.body.classList.add('zone-' + z);
+  }
+
+  function renderThresholdsBar(thresholds) {
+    clearNode(dom.thresholdsBar);
+    const items = [
+      { dot: 'chip-dot-cheaper', text: thresholds[0] + '% Switch to cheaper models' },
+      { dot: 'chip-dot-no-helpers', text: thresholds[1] + '% No new helper agents' },
+      { dot: 'chip-dot-stop', text: thresholds[2] + '% Hard stop' }
+    ];
+    for (const item of items) {
+      const chip = createEl('span', 'threshold-chip');
+      chip.appendChild(createEl('span', 'chip-dot ' + item.dot));
+      chip.appendChild(createEl('span', '', item.text));
+      dom.thresholdsBar.appendChild(chip);
+    }
+  }
+
+  function renderWeekly(data) {
+    const weekly = (data && data.weekly) || {};
+    const hosts = Array.isArray(data && data.hosts) ? data.hosts : [];
+    const thresholds = getThresholds(data);
+    const stopLine = thresholds[2];
+    const expired = Boolean(weekly.expired);
+    const stale = Boolean(weekly.stale);
+    const hasPct = isFiniteNum(weekly.pct) && !expired;
+    const z = expired ? 'unknown' : safeZone(weekly.zone);
+
+    updateBodyZone(z);
+    dom.weeklyPanel.classList.toggle('is-stale', stale && !expired);
+
+    if (expired) {
+      dom.zoneBadge.textContent = 'RESET PASSED';
+    } else {
+      dom.zoneBadge.textContent = zoneLabel(z, weekly.zone_label);
+    }
+
+    dom.staleBadge.hidden = !(stale && !expired);
+    dom.weeklyPct.textContent = hasPct ? formatPct(weekly.pct) : '--';
+
+    // Reading age + source host
+    if (expired) {
+      dom.weeklyAsOf.textContent = 'Reset passed, waiting for a new reading';
+    } else if (!hasPct) {
+      dom.weeklyAsOf.textContent = hosts.length === 0
+        ? 'Waiting for the first reading'
+        : 'No plan reading yet';
+    } else {
+      const ageSec = isFiniteNum(weekly.age_s) ? weekly.age_s + elapsedSinceFetchSec() : null;
+      const hostSuffix = weekly.source_host ? ' from ' + weekly.source_host : '';
+      dom.weeklyAsOf.textContent = 'As of ' + formatAge(ageSec) + hostSuffix;
+    }
+
+    if (isFiniteNum(weekly.resets_at)) {
+      dom.weeklyReset.hidden = false;
+      dom.weeklyReset.textContent = (expired ? 'Reset at ' : 'Resets ') + formatFullDateTime(weekly.resets_at);
+    } else {
+      dom.weeklyReset.hidden = true;
+      dom.weeklyReset.textContent = '';
+    }
+
+    // Projection block
+    clearNode(dom.projectionPrimary);
+    dom.projectionStop.hidden = true;
+    dom.projectionStop.textContent = '';
+
+    const proj = weekly.projection || {};
+    if (expired) {
+      dom.projectionPrimary.textContent = 'Reset passed — waiting for a new reading from an interactive session.';
+    } else if (!hasPct) {
+      dom.projectionPrimary.textContent = hosts.length === 0
+        ? 'Waiting for the first reading from a collector host.'
+        : 'No plan reading yet — open an interactive Claude session to refresh the meter.';
+    } else if (!proj.available) {
+      if (isFiniteNum(proj.available_at)) {
+        dom.projectionPrimary.textContent =
+          'Projection available 24 h into the week (around ' + formatApproxDayHour(proj.available_at) + ').';
+      } else {
+        dom.projectionPrimary.textContent = 'Projection available 24 h into the week.';
+      }
+    } else {
+      const landingStr = formatPct(proj.landing_pct);
+      const paceStr = isFiniteNum(proj.pace_per_hour)
+        ? ' at +' + proj.pace_per_hour.toFixed(2) + '%/h'
+        : '';
+      dom.projectionPrimary.appendChild(
+        document.createTextNode('Projected landing at reset: ' + landingStr + paceStr)
+      );
+      if (proj.landing_zone) {
+        const lz = safeZone(proj.landing_zone);
+        const pill = createEl(
+          'span',
+          'landing-pill landing-pill-' + lz,
+          zoneLabel(lz)
+        );
+        dom.projectionPrimary.appendChild(pill);
+      }
+
+      dom.projectionStop.hidden = false;
+      if (proj.stop_now) {
+        dom.projectionStop.textContent =
+          'Hard stop (' + stopLine + '%) reached now — stop starting new sessions.';
+      } else if (proj.stop_maybe_passed) {
+        const whenStr = isFiniteNum(proj.stop_at)
+          ? ' around ' + formatApproxDayHour(proj.stop_at)
+          : '';
+        dom.projectionStop.textContent =
+          'Reading is old — at that pace, ' + stopLine + '% may already have been crossed' + whenStr + '.';
+      } else if (isFiniteNum(proj.stop_at)) {
+        dom.projectionStop.textContent =
+          'Hits ' + stopLine + '% ' + formatApproxDayHour(proj.stop_at) + ' at this pace.';
+      } else {
+        dom.projectionStop.textContent =
+          'Won\u2019t reach ' + stopLine + '% before the reset at this pace.';
+      }
+    }
+
+    renderThresholdsBar(thresholds);
+  }
+
+  function renderFiveHour(data) {
+    const fh = (data && data.five_hour) || {};
+    const thresholds = getThresholds(data);
+    if (!isFiniteNum(fh.pct)) {
+      dom.fiveHourText.textContent = 'No reading';
+      dom.fiveHourTrack.hidden = true;
+      return;
+    }
+
+    const clamped = Math.max(0, Math.min(100, fh.pct));
+    const resetPart = isFiniteNum(fh.resets_at)
+      ? ' · resets at ' + formatShortTime(fh.resets_at)
+      : '';
+    dom.fiveHourText.textContent = formatPct(fh.pct) + ' used' + resetPart;
+
+    dom.fiveHourTrack.hidden = false;
+    dom.fiveHourTrack.setAttribute('aria-valuenow', String(Math.round(clamped)));
+    dom.fiveHourFill.style.width = clamped.toFixed(1) + '%';
+
+    dom.fiveHourFill.classList.remove('fill-cheaper', 'fill-no-helpers', 'fill-stop');
+    if (clamped >= thresholds[2]) {
+      dom.fiveHourFill.classList.add('fill-stop');
+    } else if (clamped >= thresholds[1]) {
+      dom.fiveHourFill.classList.add('fill-no-helpers');
+    } else if (clamped >= thresholds[0]) {
+      dom.fiveHourFill.classList.add('fill-cheaper');
+    }
+  }
+
+  function renderClimb(data) {
+    const weekly = (data && data.weekly) || {};
+    const climb = weekly.climb || {};
+    const thresholds = getThresholds(data);
+    const series = Array.isArray(weekly.series)
+      ? weekly.series.filter((pt) => Array.isArray(pt) && pt.length >= 2 && isFiniteNum(pt[0]) && isFiniteNum(pt[1]))
+      : [];
+
+    const h1 = formatSignedPct(climb.last_1h);
+    const h24 = formatSignedPct(climb.last_24h);
+    dom.climbDeltas.textContent =
+      (isFiniteNum(climb.last_1h) ? h1 + ' last\u00A0hour' : 'Last\u00A0hour: n/a') +
+      ' · ' +
+      (isFiniteNum(climb.last_24h) ? h24 + ' last\u00A024\u00A0h' : 'Last\u00A024\u00A0h: n/a');
+
+    clearNode(dom.sparklineWrap);
+    clearNode(dom.sparklineLegend);
+
+    // Legend always visible in >= 18px text
+    const legendItems = [
+      { dot: 'chip-dot-cheaper', text: thresholds[0] + '% Cheaper models' },
+      { dot: 'chip-dot-no-helpers', text: thresholds[1] + '% No new helpers' },
+      { dot: 'chip-dot-stop', text: thresholds[2] + '% Hard stop' }
+    ];
+    for (const item of legendItems) {
+      const chip = createEl('span', 'threshold-chip');
+      chip.appendChild(createEl('span', 'chip-dot ' + item.dot));
+      chip.appendChild(createEl('span', '', item.text));
+      dom.sparklineLegend.appendChild(chip);
+    }
+
+    if (series.length === 0) {
+      dom.sparklineWrap.appendChild(createEl('p', 'empty-state', 'No weekly readings yet to plot.'));
+      return;
+    }
+
+    const width = 960;
+    const height = 340;
+    const padLeft = 74;
+    const padRight = 235;
+    const padTop = 32;
+    const padBottom = 52;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    let minT = isFiniteNum(weekly.window_start) ? weekly.window_start : series[0][0];
+    let maxT = isFiniteNum(weekly.resets_at) ? weekly.resets_at : series[series.length - 1][0];
+    if (maxT <= minT) {
+      minT = series[0][0];
+      maxT = series[series.length - 1][0];
+    }
+    if (maxT <= minT) {
+      maxT = minT + 3600;
+    }
+
+    const xOf = (ts) => {
+      const ratio = Math.max(0, Math.min(1, (ts - minT) / (maxT - minT)));
+      return padLeft + ratio * plotW;
+    };
+    const yOf = (pct) => {
+      const clamped = Math.max(0, Math.min(100, pct));
+      return padTop + (1 - clamped / 100) * plotH;
+    };
+
+    const lastPt = series[series.length - 1];
+    const ariaSummary =
+      'Weekly usage sparkline from ' + formatPct(series[0][1]) +
+      ' to ' + formatPct(lastPt[1]) +
+      ' across ' + series.length + ' readings, with threshold lines at ' +
+      thresholds[0] + '%, ' + thresholds[1] + '%, and ' + thresholds[2] + '%.';
+
+    const svg = createSvgEl('svg', {
+      viewBox: '0 0 ' + width + ' ' + height,
+      class: 'sparkline-svg',
+      role: 'img',
+      'aria-label': ariaSummary
+    });
+
+    // Horizontal reference gridlines at 0, 25, 50, 100
+    for (const tick of [0, 25, 50, 100]) {
+      const y = yOf(tick);
+      svg.appendChild(createSvgEl('line', {
+        x1: padLeft,
+        y1: y.toFixed(1),
+        x2: padLeft + plotW,
+        y2: y.toFixed(1),
+        class: 'svg-grid-line'
+      }));
+      svg.appendChild(createSvgEl('text', {
+        x: padLeft - 12,
+        y: (y + 6).toFixed(1),
+        'text-anchor': 'end',
+        class: 'svg-axis-label'
+      }, tick + '%'));
+    }
+
+    // X-axis start and end labels
+    svg.appendChild(createSvgEl('text', {
+      x: padLeft,
+      y: height - 14,
+      'text-anchor': 'start',
+      class: 'svg-axis-label'
+    }, 'Week start'));
+
+    svg.appendChild(createSvgEl('text', {
+      x: padLeft + plotW,
+      y: height - 14,
+      'text-anchor': 'end',
+      class: 'svg-axis-label'
+    }, 'Weekly reset'));
+
+    // Three threshold lines + collision-free text labels on the right
+    const threshSpecs = [
+      {
+        pct: thresholds[2],
+        lineClass: 'svg-thresh-stop',
+        labelClass: 'svg-label-stop',
+        label: thresholds[2] + '% Hard stop',
+        labelY: yOf(thresholds[2]) - 8
+      },
+      {
+        pct: thresholds[1],
+        lineClass: 'svg-thresh-no-helpers',
+        labelClass: 'svg-label-no-helpers',
+        label: thresholds[1] + '% No helpers',
+        labelY: yOf(thresholds[1]) + 16
+      },
+      {
+        pct: thresholds[0],
+        lineClass: 'svg-thresh-cheaper',
+        labelClass: 'svg-label-cheaper',
+        label: thresholds[0] + '% Cheaper',
+        labelY: yOf(thresholds[0]) + 6
+      }
+    ];
+
+    // Enforce minimum 24px vertical gap between adjacent threshold labels
+    const minLabelGap = 26;
+    for (let i = 1; i < threshSpecs.length; i++) {
+      if (threshSpecs[i].labelY - threshSpecs[i - 1].labelY < minLabelGap) {
+        threshSpecs[i].labelY = threshSpecs[i - 1].labelY + minLabelGap;
+      }
+    }
+
+    for (const spec of threshSpecs) {
+      const y = yOf(spec.pct);
+      svg.appendChild(createSvgEl('line', {
+        x1: padLeft,
+        y1: y.toFixed(1),
+        x2: padLeft + plotW,
+        y2: y.toFixed(1),
+        class: spec.lineClass
+      }));
+      // Short leader tick connecting threshold line to its text label
+      svg.appendChild(createSvgEl('line', {
+        x1: padLeft + plotW + 2,
+        y1: y.toFixed(1),
+        x2: padLeft + plotW + 12,
+        y2: (spec.labelY - 5).toFixed(1),
+        class: spec.lineClass
+      }));
+      svg.appendChild(createSvgEl('text', {
+        x: padLeft + plotW + 16,
+        y: spec.labelY.toFixed(1),
+        'text-anchor': 'start',
+        class: spec.labelClass
+      }, spec.label));
+    }
+
+    // Series polyline (neon glow + crisp foreground stroke)
+    const pointsAttr = series
+      .map((pt) => xOf(pt[0]).toFixed(1) + ',' + yOf(pt[1]).toFixed(1))
+      .join(' ');
+
+    if (series.length >= 2) {
+      svg.appendChild(createSvgEl('polyline', {
+        points: pointsAttr,
+        class: 'svg-series-glow'
+      }));
+      svg.appendChild(createSvgEl('polyline', {
+        points: pointsAttr,
+        class: 'svg-series-line'
+      }));
+    }
+
+    // Highlight latest data point
+    svg.appendChild(createSvgEl('circle', {
+      cx: xOf(lastPt[0]).toFixed(1),
+      cy: yOf(lastPt[1]).toFixed(1),
+      r: 7,
+      class: 'svg-series-dot'
+    }));
+
+    dom.sparklineWrap.appendChild(svg);
+  }
+
+  function colorForModel(family, familyCounters) {
+    const key = Object.prototype.hasOwnProperty.call(FAMILY_PALETTES, family) ? family : 'other';
+    const count = familyCounters[key] || 0;
+    familyCounters[key] = count + 1;
+    const palette = FAMILY_PALETTES[key];
+    return palette[count % palette.length];
+  }
+
+  function renderModels(data) {
+    const models = Array.isArray(data && data.by_model) ? data.by_model : [];
+    const totalCost = isFiniteNum(data && data.total_cost) ? data.total_cost : 0;
+    dom.totalCost.textContent = 'Total: ' + formatUsd(totalCost);
+
+    clearNode(dom.modelBar);
+    clearNode(dom.modelLegend);
+
+    if (models.length === 0) {
+      dom.modelBar.hidden = true;
+      dom.modelLegend.appendChild(
+        createEl('p', 'empty-state', 'No model usage recorded in this window yet.')
+      );
+      return;
+    }
+
+    dom.modelBar.hidden = false;
+    const familyCounters = {};
+    const ariaParts = [];
+
+    for (const row of models) {
+      const share = isFiniteNum(row.share) ? Math.max(0, row.share) : 0;
+      const pct = share * 100;
+      const color = colorForModel(row.family || 'other', familyCounters);
+      const modelName = row.model || 'unknown';
+      const familyName = row.family || 'other';
+
+      ariaParts.push(modelName + ' ' + pct.toFixed(1) + '% (' + formatUsd(row.cost) + ')');
+
+      // Stacked bar segment
+      if (pct > 0) {
+        const seg = createEl('div', 'stacked-seg');
+        seg.style.width = pct.toFixed(2) + '%';
+        seg.style.backgroundColor = color;
+        seg.title = modelName + ': ' + pct.toFixed(1) + '% (' + formatUsd(row.cost) + ')';
+        if (pct >= 12) {
+          seg.textContent = Math.round(pct) + '%';
+        }
+        dom.modelBar.appendChild(seg);
+      }
+
+      // Legend card
+      const card = createEl('div', 'model-card');
+      const top = createEl('div', 'model-card-top');
+      const idWrap = createEl('div', 'model-id-wrap');
+      const swatch = createEl('span', 'model-swatch');
+      swatch.style.backgroundColor = color;
+      idWrap.appendChild(swatch);
+      idWrap.appendChild(createEl('span', 'model-name', modelName));
+      top.appendChild(idWrap);
+
+      top.appendChild(
+        createEl('span', 'model-numbers', pct.toFixed(1) + '% · ' + formatUsd(row.cost))
+      );
+      card.appendChild(top);
+
+      const sub = createEl('div', 'model-sub');
+      const tok = row.tokens || {};
+      const tokenText =
+        'Family: ' + familyName +
+        ' · In ' + formatTokens(tok.in) +
+        ' · Out ' + formatTokens(tok.out) +
+        ' · Cache read ' + formatTokens(tok.cache_read);
+      sub.appendChild(document.createTextNode(tokenText));
+      if (row.price_guessed) {
+        sub.appendChild(createEl('span', 'guessed-tag', 'price guessed'));
+      }
+      card.appendChild(sub);
+
+      dom.modelLegend.appendChild(card);
+    }
+
+    dom.modelBar.setAttribute('aria-label', 'Model usage split: ' + ariaParts.join(', '));
+  }
+
+  function renderSessions(data) {
+    const sessions = Array.isArray(data && data.sessions_now) ? data.sessions_now : [];
+    const generatedAt = isFiniteNum(data && data.generated_at) ? data.generated_at : null;
+    dom.sessionsCount.textContent = sessions.length + ' active';
+    clearNode(dom.sessionsList);
+
+    if (sessions.length === 0) {
+      dom.sessionsList.appendChild(
+        createEl('p', 'empty-state', 'No active sessions in the last hour.')
+      );
+      return;
+    }
+
+    for (const s of sessions) {
+      const card = createEl('article', 'item-card');
+
+      const topRow = createEl('div', 'item-card-row');
+      const titleWrap = createEl('div', 'item-title');
+      titleWrap.appendChild(createEl('span', 'item-host-tag', s.host || 'unknown'));
+      titleWrap.appendChild(document.createTextNode(s.project || '(unknown)'));
+      topRow.appendChild(titleWrap);
+      topRow.appendChild(createEl('span', 'item-metric', formatUsd(s.cost)));
+      card.appendChild(topRow);
+
+      const meta = createEl('div', 'item-meta');
+      const modelList = Array.isArray(s.models) && s.models.length > 0
+        ? s.models.join(', ')
+        : 'unknown model';
+      meta.appendChild(createEl('span', '', 'Models: ' + modelList));
+
+      const helperPct = isFiniteNum(s.helper_share)
+        ? Math.round(s.helper_share * 100) + '%'
+        : '0%';
+      meta.appendChild(createEl('span', '', 'Helper share: ' + helperPct));
+
+      if (isFiniteNum(s.last) && generatedAt !== null) {
+        const lastAge = Math.max(0, generatedAt - s.last) + elapsedSinceFetchSec();
+        meta.appendChild(createEl('span', '', 'Active ' + formatAge(lastAge)));
+      }
+      card.appendChild(meta);
+
+      dom.sessionsList.appendChild(card);
+    }
+  }
+
+  function renderHosts(data) {
+    const hosts = Array.isArray(data && data.hosts) ? data.hosts : [];
+    dom.hostsCount.textContent = hosts.length + ' reporting';
+    clearNode(dom.hostsList);
+
+    if (hosts.length === 0) {
+      dom.hostsList.appendChild(
+        createEl('p', 'empty-state', 'No machines have reported yet.')
+      );
+      return;
+    }
+
+    const extra = elapsedSinceFetchSec();
+    for (const h of hosts) {
+      const card = createEl('article', 'item-card');
+
+      const topRow = createEl('div', 'item-card-row');
+      topRow.appendChild(createEl('span', 'item-title', h.name || 'unknown'));
+      const checkInAge = isFiniteNum(h.age_s) ? h.age_s + extra : null;
+      topRow.appendChild(
+        createEl('span', 'item-metric', 'Last check-in ' + formatAge(checkInAge))
+      );
+      card.appendChild(topRow);
+
+      const meta = createEl('div', 'item-meta');
+      const meterStr = isFiniteNum(h.meter_age_s)
+        ? 'Meter ' + formatAge(h.meter_age_s + extra)
+        : 'Meter: none';
+      meta.appendChild(createEl('span', '', meterStr));
+
+      if (h.prices_version) {
+        meta.appendChild(createEl('span', '', 'Prices: ' + h.prices_version));
+      }
+
+      const st = h.stats || {};
+      const statsText =
+        'Files: ' + (isFiniteNum(st.files_read) ? st.files_read : 0) +
+        ' (' + formatBytes(st.bytes_read) + ')' +
+        ' · Run: ' + (isFiniteNum(st.run_ms) ? st.run_ms + ' ms' : 'n/a');
+      meta.appendChild(createEl('span', '', statsText));
+
+      const bad = isFiniteNum(st.lines_bad) ? st.lines_bad : 0;
+      const skipped = isFiniteNum(st.lines_skipped_no_key) ? st.lines_skipped_no_key : 0;
+      if (bad > 0 || skipped > 0) {
+        meta.appendChild(
+          createEl(
+            'span',
+            'parse-alert',
+            'Parse issues: ' + bad + ' bad, ' + skipped + ' skipped (no key)'
+          )
+        );
+      }
+
+      card.appendChild(meta);
+      dom.hostsList.appendChild(card);
+    }
+  }
+
+  function renderWarnings(data) {
+    const warnings = Array.isArray(data && data.warnings) ? data.warnings : [];
+    clearNode(dom.warningsList);
+    if (warnings.length === 0) {
+      dom.warningsPanel.hidden = true;
+      return;
+    }
+    dom.warningsPanel.hidden = false;
+    for (const msg of warnings) {
+      dom.warningsList.appendChild(createEl('li', '', msg));
+    }
+  }
+
+  function renderAll(data) {
+    renderWeekly(data);
+    renderFiveHour(data);
+    renderClimb(data);
+    renderModels(data);
+    renderSessions(data);
+    renderHosts(data);
+    renderWarnings(data);
+  }
+
+  function updateRefreshTicker() {
+    if (lastFetchMs === null) {
+      dom.refreshStatus.textContent = isUnreachable ? 'Server unreachable' : 'Loading...';
+      return;
+    }
+    const sec = elapsedSinceFetchSec();
+    dom.refreshStatus.textContent = isUnreachable
+      ? 'Server unreachable (last updated ' + sec + ' s ago)'
+      : 'Updated ' + sec + ' s ago';
+
+    // Keep relative reading age fresh without rebuilding charts/tables every second
+    if (lastData && lastData.weekly) {
+      const w = lastData.weekly;
+      if (!w.expired && isFiniteNum(w.pct) && isFiniteNum(w.age_s)) {
+        const hostSuffix = w.source_host ? ' from ' + w.source_host : '';
+        dom.weeklyAsOf.textContent = 'As of ' + formatAge(w.age_s + sec) + hostSuffix;
+      }
+    }
+  }
+
+  async function fetchSummary() {
+    if (fetchInFlight) {
+      return;
+    }
+    fetchInFlight = true;
+    try {
+      const resp = await fetch('/api/summary', { cache: 'no-store' });
+      if (!resp.ok) {
+        throw new Error('HTTP ' + resp.status);
+      }
+      const data = await resp.json();
+      if (!data || typeof data !== 'object') {
+        throw new Error('Invalid JSON payload');
+      }
+      lastData = data;
+      lastFetchMs = Date.now();
+      isUnreachable = false;
+      dom.unreachableBanner.hidden = true;
+      renderAll(data);
+      updateRefreshTicker();
+    } catch (_err) {
+      isUnreachable = true;
+      dom.unreachableBanner.hidden = false;
+      dom.unreachableDetail.textContent = lastData
+        ? 'Showing last received data. Retrying every 30 s.'
+        : 'Waiting for server response. Retrying every 30 s.';
+      updateRefreshTicker();
+    } finally {
+      fetchInFlight = false;
+    }
+  }
+
+  fetchSummary();
+  window.setInterval(fetchSummary, POLL_MS);
+  window.setInterval(updateRefreshTicker, TICK_MS);
+})();
