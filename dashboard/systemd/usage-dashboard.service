@@ -1,0 +1,23 @@
+[Unit]
+Description=Usage dashboard loopback server
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/usage-dashboard/server.py
+DynamicUser=yes
+StateDirectory=usage-dashboard
+LoadCredential=config:/etc/usage-dashboard/config.json
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+SystemCallFilter=@system-service
+MemoryMax=128M
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

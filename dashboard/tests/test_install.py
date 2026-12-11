@@ -1,0 +1,60 @@
+from pathlib import Path
+import os
+import re
+import subprocess
+import pytest
+
+ROOT=Path(__file__).resolve().parents[2]
+DASH=ROOT/'dashboard'
+
+
+@pytest.mark.parametrize('relative',['static/app.js','cinnamon/claude-usage@ryandakine/applet.js'])
+def test_t24_frontend_safe(relative):
+    path=DASH/relative
+    if not path.exists():
+        pytest.skip('front-end files not merged yet')
+    text=path.read_text()
+    for pattern in (r'\binnerHTML\b',r'\binsertAdjacentHTML\b',r'\beval\s*\(',r'setAttribute\s*\(\s*[\'"]style[\'"]'):
+        assert not re.search(pattern,text)
+    assert not re.search(r'spawnCommandLine(?:AsyncIO)?\s*\(\s*[\'"`]',text)
+
+
+def test_t25_repo_hygiene():
+    tracked=subprocess.check_output(['git','ls-files','-z','dashboard/'],cwd=ROOT).decode().split('\0')
+    paths={ROOT/name for name in tracked if name}
+    # Also scan pending files: sandboxed builds may be unable to stage them.
+    paths.update(p for p in DASH.rglob('*') if p.suffix in ('.py','.js','.json','.md','.sh','.service','.timer','.css','.html'))
+    patterns=[r'\b100(?:\.\d{1,3}){3}\b',r'fd7a:'+'115c:'+r'a1e0:',r'\b[\w-]+\.ts\.net\b',
+              '/'+'home'+r'/[A-Za-z0-9_-]+',r'\bsk-ant-[A-Za-z0-9_-]{16,}',r'\bgh[pousr]_[A-Za-z0-9]{20,}']
+    for path in paths:
+        content=path.read_text()
+        for pattern in patterns:
+            assert not re.search(pattern,content), f'{path.relative_to(ROOT)}: private data pattern'
+
+
+@pytest.mark.parametrize('part,extra',[('server',[]),('collector',['--server','https://example.invalid','--host','example.invalid']),('cinnamon',[])])
+@pytest.mark.parametrize('uninstall',[False,True])
+def test_installer_dry_run(tmp_path,part,extra,uninstall):
+    before=set(tmp_path.rglob('*'))
+    args=['bash',str(DASH/'install.sh'),part]+(['uninstall'] if uninstall else [])+extra+['--dry-run']
+    result=subprocess.run(args,text=True,capture_output=True,timeout=5)
+    assert result.returncode==0,result.stderr
+    assert 'DRY RUN' in result.stdout
+    assert part in result.stdout
+    assert set(tmp_path.rglob('*'))==before
+    if part=='server': assert 'tailscale serve' in result.stdout
+    if part=='collector': assert 'systemctl --user' in result.stdout
+
+
+def test_units():
+    server=(DASH/'systemd/usage-dashboard.service').read_text()
+    for setting in ('DynamicUser=yes','StateDirectory=usage-dashboard','LoadCredential=config:/etc/usage-dashboard/config.json',
+            'ProtectSystem=strict','ProtectHome=yes','PrivateTmp=yes','NoNewPrivileges=yes','CapabilityBoundingSet=',
+            'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX','IPAddressDeny=any','IPAddressAllow=localhost',
+            'SystemCallFilter=@system-service','MemoryMax=128M','Restart=on-failure'):
+        assert setting in server
+    collector=(DASH/'systemd/usage-collector.service').read_text()
+    for setting in ('Type=oneshot','Nice=10','IOSchedulingClass=idle','TimeoutStartSec=15min'):
+        assert setting in collector
+    timer=(DASH/'systemd/usage-collector.timer').read_text()
+    assert 'OnCalendar=*:0/2' in timer and 'Persistent=true' in timer

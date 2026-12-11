@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect usage dashboard snapshot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/usage-dashboard/collector.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=15min
+UMask=0077

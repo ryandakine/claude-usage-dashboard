@@ -1,0 +1,216 @@
+# Usage dashboard
+
+The collector reads a local plan meter and numeric transcript usage. The server
+merges complete snapshots and serves a page on loopback. The one-shot readout
+prints Cinnamon JSON, Waybar JSON or terminal text. Runtime requires Python 3.11+
+with its standard library; tests require pytest.
+
+Every cost is **API-price equivalent**, a proxy for plan drain, not a bill. The
+price table comes from the design contract dated November 2026. It has not been
+independently checked against the pricing site in this network-restricted build;
+`PRICES_VERSION` identifies the supplied table, not a new verification date.
+
+## Preview and install
+
+Run these from the repository root. Previews change nothing, read no tokens and
+make no systemd, gsettings or Tailscale calls:
+
+```bash
+bash dashboard/install.sh server --host example.invalid --dry-run
+bash dashboard/install.sh collector --server https://example.invalid:8790 --host example.invalid --dry-run
+bash dashboard/install.sh cinnamon --dry-run
+```
+
+After reviewing the preview, an owner can install the server:
+
+```bash
+sudo bash dashboard/install.sh server --host example.invalid
+```
+
+Repeat `--host` for each collector's configured name. Names are local allowlist
+identifiers, not addresses. Replace all example values privately. The installer
+copies runtime files to `/opt/usage-dashboard`, creates a root-only config if
+absent, prints a generated shared ingest token **once**, starts the hardened
+service and enables Tailscale Serve on the configured HTTPS port. Save the token
+in a secret manager; the server retains only its SHA256 hash. Existing config is
+preserved on reinstall. To rotate a lost token, deliberately replace the server's
+hash and each collector token, then restart the server.
+
+Tailscale must already be installed, authenticated and able to serve HTTPS. Use
+the certificate-bearing DNS URL printed by the installer, including its port.
+Never use a numeric tailnet address, Funnel, a public tunnel or a LAN bind.
+`GET /healthz` returns `{"ok": true}`. Tailnet ACLs determine who can read the page
+and summaries; the bearer token protects writes only.
+
+On each collector desktop, supply the shared token on stdin (for example, pipe it
+from your secret manager), then run:
+
+```bash
+bash dashboard/install.sh collector --server https://example.invalid:8790 --host example.invalid
+```
+
+The installer reads one line from stdin without echoing it, writes the token as
+0600, installs runtime files under `~/.local/share/usage-dashboard`, previews one
+collection and reports its payload size and model list, then enables the user
+timer. The timer runs every two minutes while the user manager is active. Enable
+user lingering separately if collection while logged out is desired. The first
+run may scan a week's transcripts; the service allows 15 minutes and uses idle
+I/O scheduling. Subsequent runs read appended complete lines only.
+
+Cinnamon install symlinks the separately built applet and adds a five-part panel
+entry with a fresh applet id. It requires the front-end files to have been merged.
+Waybar configuration is manual using the separate builder's snippets; the installer
+does not edit Waybar. The readout executable is available at
+`~/.local/share/usage-dashboard/readout.py`; invoke it with `python3` if needed.
+
+## Configuration
+
+Collector: `~/.config/usage-dashboard/collector.json`:
+
+```json
+{
+  "server_url": "https://example.invalid:8790",
+  "host": "example.invalid",
+  "projects_dir": "REPLACE_WITH_ABSOLUTE_PROJECTS_DIRECTORY",
+  "meter_file": "REPLACE_WITH_ABSOLUTE_METER_FILE",
+  "token_file": "REPLACE_WITH_ABSOLUTE_TOKEN_FILE",
+  "hide_projects": ["private", "client"]
+}
+```
+
+Only `server_url` and `host` are required. Omit optional paths to use
+`~/.claude/projects`, `~/.claude/.state/plan-usage.json` and
+`~/.config/usage-dashboard/token`. Config path strings are literal paths, so use
+absolute paths rather than a tilde. `hide_projects` contains Python regular
+expressions matched against project basenames; matching names become `(hidden)`.
+The collector refuses token files accessible by group or others. State defaults
+to `~/.local/state/usage-dashboard`; `--state-dir` overrides it. The process uses
+an exclusive lock; an overlapping timer run exits successfully without work.
+
+Server: `/etc/usage-dashboard/config.json`, 0600 root:root:
+
+```json
+{
+  "port": 8790,
+  "thresholds": [70, 90, 93],
+  "stale_minutes": 30,
+  "hosts": ["example.invalid"],
+  "token_sha256": "REPLACE_WITH_SHA256_HEX_DIGEST"
+}
+```
+
+The installer generates a valid hash. Systemd passes the config through
+`LoadCredential`; a dynamic service user cannot read the source config directly.
+SQLite lives in the systemd `StateDirectory`. For controlled local runs, use
+`server.py --config PATH --state-dir PATH`; binding remains loopback-only. The
+server exposes only `/`, `/static/index.html`, `/static/app.js`,
+`/static/style.css`, `/api/summary`, `/api/ingest` and `/healthz`.
+
+The readout uses the collector config, a three-second HTTP timeout and a local
+meter fallback. Optional collector config `thresholds` and `stale_minutes` can
+match custom server display settings for offline use (defaults are 70/90/93 and
+30 minutes). Zones and staleness are independent: `?` means stale, `*` means
+server unavailable. An expired reading says `WK reset`; no reading says `WK --`.
+The projected landing is hidden until the meter reading is at least 24 hours
+into its week. Percentages always describe the shared account, not one machine.
+
+## Meter-file contract
+
+The status-line writer supplies an object with `ts` (epoch seconds), `seven_day`
+(`used_percentage`, `resets_at`, both numeric), and `five_hour` (the same shape or
+`null`). Percentages must be between zero and 100. A reset time defines a fixed
+seven-day window. A meter expires when its reset passes; collectors still advance
+the transcript accounting window by whole weeks while waiting for a fresh meter.
+Reset boundaries within one hour are treated as the same week.
+
+Only interactive status-line rendering refreshes this file. Headless sessions and
+helpers do not, so readings can be hours old. Missing or malformed files produce
+no reading. Never fetch usage using OAuth credentials for this dashboard.
+
+A minimal Python fragment inside a status-line program that already receives the
+status-line input object as `data` is:
+
+```python
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+
+limits = data.get('rate_limits', {})
+reading = {'ts': time.time(), 'seven_day': limits.get('seven_day'),
+           'five_hour': limits.get('five_hour')}
+folder = Path.home() / '.claude' / '.state'
+folder.mkdir(parents=True, exist_ok=True)
+fd, temporary = tempfile.mkstemp(dir=folder, prefix='.plan-usage-')
+try:
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(reading, stream)
+    os.replace(temporary, folder / 'plan-usage.json')
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+```
+
+Normalize upstream reset strings to epoch seconds if your status-line input uses
+strings. Write through a temporary file and rename atomically, never overwrite the
+meter in place. The fragment deliberately emits no status-line output of its own.
+
+## Tests and troubleshooting
+
+```bash
+python3 -m pytest dashboard/tests -q
+python3 dashboard/collector.py --help
+python3 dashboard/server.py --help
+python3 dashboard/readout.py --help
+bash dashboard/install.sh --help
+```
+
+Tests use synthetic fixture trees and OS-assigned loopback ports. The front-end
+security scan skips missing front-end files until the separate branch is merged.
+The hygiene scan includes tracked and pending dashboard source files.
+
+`collector.py --dry-run --config PATH --state-dir PATH` copies existing SQLite
+state into temporary storage, prints the snapshot and makes no HTTP request.
+Normal collection exits 0 after network failures or server errors (the next run
+sends a fresh complete snapshot), 2 after a 4xx ingest rejection, and 1 after a
+local error. Inspect the user service journal for rejected schemas or permissions.
+An existing token is never printed by the collector.
+
+Snapshots and summaries follow section 5.9 of
+[the design contract](../docs/design/usage-dashboard.md). Observation timestamps
+must be within nine days in the past and five minutes in the future. Reset times
+and window ends are a necessary exception: they can be up to a week plus one hour
+in the future. Unknown fields, negative or oversized counts and non-finite values
+are rejected. No transcript content or full project path is sent.
+
+## Rollback
+
+Preview first, then repeat without `--dry-run`:
+
+```bash
+sudo bash dashboard/install.sh server uninstall --dry-run
+bash dashboard/install.sh collector uninstall --dry-run
+bash dashboard/install.sh cinnamon uninstall --dry-run
+```
+
+Server uninstall disables only the configured Tailscale Serve port, stops the
+service, and removes the installed runtime and unit. Collector uninstall disables
+the timer, stops collection and removes its runtime and units. Cinnamon uninstall
+removes only this applet's panel entries and managed symlink. Config, token and
+SQLite state are deliberately retained for recovery; remove them separately only
+when you intend to discard them. No other service or bar configuration is changed.
+
+## Known limits and verification still required
+
+The weekly projection is linear and can overestimate after a busy early day.
+Copied message ids count once under the first observed session. All collectors
+must use the same account; mixed accounts are not detected. Project basenames
+remain visible to the tailnet unless hidden. Only recent snapshot sessions appear
+in the last-hour list; a host disappears from that list after ten minutes offline.
+
+Live transcript timing, comparison with the independent checker, real systemd and
+Tailscale installation, desktop integration, and the front-end visual checks are
+not verified by the synthetic suite. Verify these with the owner's authorization
+after merging the front-end. The price-table source also needs an independent
+check when external network access is permitted.
