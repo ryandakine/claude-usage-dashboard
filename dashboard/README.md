@@ -157,6 +157,13 @@ with a numeric offset, such as `2026-12-14T16:37:20-0700`), `provider` and `ok`;
 other keys are ignored. The optional cooling-off file holds `{"until": N}` with
 `N` in epoch seconds, and is simply absent when the service is not cooling off.
 
+On the page each card shows the percent used and the reset time of every limit:
+green below 70 % used, yellow from 70, orange from 90, and red once the account
+is spent ("OUT until ..."). A card that could not be read, or whose reading is
+older than 45 minutes, is greyed out and says since when. On a screen 2000 px
+wide or more the panel sits beside the Claude panels; on narrower screens it
+sits under the weekly panel.
+
 When a card cannot be read it says why, in words: `cli-missing` "program not
 found", `timeout` "no answer", `unreachable` "host unreachable", `signed-out`
 "signed out", `bad-output` "unexpected answer", `failed` "could not read",

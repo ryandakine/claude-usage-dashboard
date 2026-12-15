@@ -182,7 +182,11 @@ body {
   }
 }
 
-/* Main layout shell */
+/* Main layout shell.
+   Below 2000px the page is one column and the shell stays at 1440px.
+   At 2000px and up, while other accounts are shown, the shell grows so
+   the existing panels keep their width and the Other accounts panel
+   sits beside them (see the wide desktop block near the end). */
 .page-shell {
   position: relative;
   z-index: 1;
@@ -478,6 +482,212 @@ body.zone-stop .weekly-panel {
 
 .chip-dot-stop {
   background-color: var(--zone-stop);
+}
+
+/* Other accounts.
+   Colors reuse the zone palette, so 70 and 90 look the same here as in
+   the Claude panels: ok green, warn the 70% yellow, high the 90% orange,
+   out the stop red (the only red: red always means "cannot be used now"),
+   unknown and activity neutral.
+   The cards form a grid, as many columns as fit: one in the narrow side
+   column of the wide layout and on a phone, several in between. */
+.accounts-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 10px;
+}
+
+.account-card {
+  background-color: var(--panel-raised);
+  border: 2px solid #352b54;
+  border-radius: 12px;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.account-card.level-ok {
+  border-color: var(--zone-ok);
+}
+
+.account-card.level-warn {
+  border-color: var(--zone-cheaper);
+}
+
+.account-card.level-high {
+  border-color: var(--zone-no-helpers);
+}
+
+.account-card.level-out {
+  border-color: var(--zone-stop);
+}
+
+.account-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.account-label {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.account-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 8px;
+  font-weight: 900;
+  font-size: 1rem;
+  letter-spacing: 0.03em;
+  color: var(--text-on-bright);
+  background-color: var(--zone-unknown);
+}
+
+.account-badge.badge-ok {
+  background-color: var(--zone-ok);
+}
+
+.account-badge.badge-warn {
+  background-color: var(--zone-cheaper);
+}
+
+.account-badge.badge-high {
+  background-color: var(--zone-no-helpers);
+}
+
+.account-badge.badge-out {
+  background-color: var(--zone-stop);
+}
+
+.account-badge.badge-neutral {
+  background-color: #3c3261;
+  color: var(--text-primary);
+}
+
+.account-blocked,
+.account-reason,
+.account-activity-line,
+.account-asof,
+.account-limit-detail {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.25;
+}
+
+.account-blocked {
+  color: #ffd0dc;
+  font-weight: 700;
+}
+
+.account-reason {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.account-activity-line,
+.account-asof,
+.account-limit-detail {
+  color: var(--text-secondary);
+}
+
+.account-limit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A little air between two limits, so each reset line reads with its own bar. */
+.account-limit + .account-limit {
+  margin-top: 6px;
+}
+
+.account-limit-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.account-limit-name,
+.account-limit-value {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.account-limit-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.acct-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background-color: var(--panel-inset);
+  border: 2px solid #3c3261;
+  overflow: hidden;
+}
+
+.acct-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background-color: #8d86a8;
+}
+
+.acct-fill.fill-ok {
+  background-color: var(--zone-ok);
+}
+
+.acct-fill.fill-warn {
+  background-color: var(--zone-cheaper);
+}
+
+.acct-fill.fill-high {
+  background-color: var(--zone-no-helpers);
+}
+
+.acct-fill.fill-out {
+  background-color: var(--zone-stop);
+}
+
+/* Unreadable or stale: the whole card greys, text stays AA on the raised panel. */
+.account-card.is-muted {
+  background-color: #1c1830;
+  border-color: #6e6788;
+  border-style: dashed;
+}
+
+.account-card.is-muted .account-label,
+.account-card.is-muted .account-limit-name,
+.account-card.is-muted .account-limit-value,
+.account-card.is-muted .account-reason,
+.account-card.is-muted .account-blocked {
+  color: #c8c2dc;
+}
+
+.account-card.is-muted .account-activity-line,
+.account-card.is-muted .account-asof,
+.account-card.is-muted .account-limit-detail {
+  color: #b7b0cc;
+}
+
+.account-card.is-muted .account-badge {
+  background-color: #3a3454;
+  color: #e4def4;
+}
+
+.account-card.is-muted .acct-fill {
+  background-color: #8d86a8;
 }
 
 /* 5-hour compact panel */
@@ -911,6 +1121,43 @@ body.zone-stop .weekly-panel {
   background-color: var(--panel-raised);
   color: var(--text-secondary);
   font-size: 1rem;
+}
+
+/* Wide desktop, while other accounts are shown (the page script sets
+   body.has-accounts): the existing panels stay one column at the width
+   they have in the 1440px shell (1440 minus 2 x 32px padding = 1376px),
+   and Other accounts takes the rest of the wider shell to their right,
+   sticky. With no other accounts the page stays one column as before. */
+@media (min-width: 2000px) {
+  body.has-accounts .page-shell {
+    max-width: 1940px;
+  }
+
+  body.has-accounts .dashboard-stack {
+    display: grid;
+    grid-template-columns: 1376px minmax(0, 1fr);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  body.has-accounts .dashboard-stack > :not(.accounts-panel) {
+    grid-column: 1;
+  }
+
+  /* Rows 1 to 6 are the six Claude sections that are always shown. */
+  body.has-accounts .accounts-panel {
+    grid-column: 2;
+    grid-row: 1 / span 6;
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    padding: 12px 14px;
+  }
+
+  body.has-accounts .accounts-panel .panel-header {
+    margin-bottom: 8px;
+  }
 }
 
 /* Mobile phone tuning (390px wide) */

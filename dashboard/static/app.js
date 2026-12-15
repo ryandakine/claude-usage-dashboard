@@ -55,8 +55,33 @@
     hostsCount: document.getElementById('hosts-count'),
     hostsList: document.getElementById('hosts-list'),
     warningsPanel: document.getElementById('warnings-panel'),
-    warningsList: document.getElementById('warnings-list')
+    warningsList: document.getElementById('warnings-list'),
+    accountsPanel: document.getElementById('accounts-panel'),
+    accountsList: document.getElementById('accounts-list')
   };
+
+  const ACCOUNT_LABELS = {
+    'ok': 'OK',
+    'warn': 'GETTING FULL',
+    'high': 'NEARLY OUT',
+    'out': 'OUT',
+    'unknown': 'NO READING',
+    'cooling': 'COOLING OFF',
+    'activity': 'NO METER'
+  };
+
+  const ACCOUNT_ERROR_REASONS = {
+    'cli-missing': 'program not found',
+    'timeout': 'no answer',
+    'unreachable': 'host unreachable',
+    'signed-out': 'signed out',
+    'bad-output': 'unexpected answer',
+    'failed': 'could not read',
+    'log-missing': 'run log not found',
+    'config': 'accounts config is invalid; run the collector with --dry-run'
+  };
+
+  const ACCOUNT_LEVELS = new Set(['ok', 'warn', 'high', 'out', 'unknown']);
 
   let lastData = null;
   let lastFetchMs = null;
@@ -217,6 +242,16 @@
     }
     const d = new Date(epochSec * 1000);
     return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function formatWeekdayTime(epochSec) {
+    if (!isFiniteNum(epochSec)) {
+      return '';
+    }
+    const d = new Date(epochSec * 1000);
+    const weekday = d.toLocaleDateString(undefined, { weekday: 'short' });
+    const clock = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return weekday + ' ' + clock;
   }
 
   function elapsedSinceFetchSec() {
@@ -912,6 +947,248 @@
     }
   }
 
+  function accountStatus(account) {
+    const status = account && typeof account.status === 'string' ? account.status : '';
+    return Object.prototype.hasOwnProperty.call(ACCOUNT_LABELS, status) ? status : 'unknown';
+  }
+
+  function accountBadgeLevel(status) {
+    return ACCOUNT_LEVELS.has(status) && status !== 'unknown' ? status : 'neutral';
+  }
+
+  function accountBadgeText(account, status) {
+    const provided = account && account.status_label;
+    const label = (typeof provided === 'string' && provided.trim())
+      ? provided.trim()
+      : ACCOUNT_LABELS[status];
+    if (!isFiniteNum(account && account.until)) {
+      return label;
+    }
+    if (status === 'out') {
+      const when = formatWeekdayTime(account.until);
+      return when ? label + ' until ' + when : label;
+    }
+    if (status === 'cooling') {
+      const when = formatShortTime(account.until);
+      return when && when !== 'unknown time' ? label + ' until ' + when : label;
+    }
+    return label;
+  }
+
+  function accountErrorReason(error) {
+    if (typeof error !== 'string' || error === '') {
+      return '';
+    }
+    return Object.prototype.hasOwnProperty.call(ACCOUNT_ERROR_REASONS, error)
+      ? ACCOUNT_ERROR_REASONS[error]
+      : 'could not read';
+  }
+
+  function windowName(minutes) {
+    if (!isFiniteNum(minutes)) {
+      return 'Window';
+    }
+    const mins = Math.round(minutes);
+    if (mins === 300) {
+      return '5-hour';
+    }
+    if (mins === 10080) {
+      return 'Week';
+    }
+    if (mins % 1440 === 0 && mins > 0) {
+      return (mins / 1440) + '-day';
+    }
+    if (mins % 60 === 0 && mins > 0) {
+      return (mins / 60) + '-hour';
+    }
+    if (mins > 0) {
+      return mins + '-minute';
+    }
+    return 'Window';
+  }
+
+  function limitLevel(limit) {
+    if (limit && ACCOUNT_LEVELS.has(limit.level)) {
+      return limit.level;
+    }
+    if (!limit || !isFiniteNum(limit.used_pct)) {
+      return 'unknown';
+    }
+    if (limit.used_pct >= 100) {
+      return 'out';
+    }
+    if (limit.used_pct >= 90) {
+      return 'high';
+    }
+    if (limit.used_pct >= 70) {
+      return 'warn';
+    }
+    return 'ok';
+  }
+
+  function anyLimitAt100(limits) {
+    for (const limit of limits) {
+      if (limit && isFiniteNum(limit.used_pct) && limit.used_pct >= 100) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function renderAccountLimit(limit) {
+    const name = windowName(limit && limit.window_minutes);
+    const passed = Boolean(limit && limit.reset_passed);
+    const hasPct = !passed && limit && isFiniteNum(limit.used_pct);
+    const level = passed ? 'unknown' : limitLevel(limit);
+    const block = createEl('div', 'account-limit');
+
+    const top = createEl('div', 'account-limit-top');
+    top.appendChild(createEl('span', 'account-limit-name', name));
+    let valueText = '';
+    if (hasPct) {
+      valueText = formatPct(limit.used_pct) + ' used';
+      top.appendChild(createEl('span', 'account-limit-value', valueText));
+    }
+    block.appendChild(top);
+
+    let detail = '';
+    if (passed) {
+      const when = formatWeekdayTime(limit.resets_at);
+      detail = when
+        ? 'reset ' + when + ', waiting for a new reading'
+        : 'window restarted, waiting for a new reading';
+    } else if (limit && isFiniteNum(limit.resets_at)) {
+      const when = formatWeekdayTime(limit.resets_at);
+      if (when) {
+        detail = 'resets ' + when;
+      }
+    }
+
+    const track = createEl('div', 'acct-track');
+    track.setAttribute('role', 'progressbar');
+    track.setAttribute('aria-valuemin', '0');
+    track.setAttribute('aria-valuemax', '100');
+    const fill = createEl('div', 'acct-fill fill-' + level);
+    if (hasPct) {
+      const clamped = Math.max(0, Math.min(100, limit.used_pct));
+      track.setAttribute('aria-valuenow', String(Math.round(clamped)));
+      fill.style.width = clamped.toFixed(1) + '%';
+    } else {
+      track.setAttribute('aria-valuenow', '0');
+      fill.style.width = '0%';
+    }
+    const described = [name, valueText, detail].filter((part) => part).join(', ');
+    track.setAttribute('aria-label', described);
+    if (!hasPct && detail) {
+      track.setAttribute('aria-valuetext', detail);
+    }
+    track.appendChild(fill);
+    block.appendChild(track);
+
+    if (detail) {
+      block.appendChild(createEl('p', 'account-limit-detail', detail));
+    }
+    return block;
+  }
+
+  function renderActivityLines(activity) {
+    const wrap = createEl('div', 'account-activity');
+    if (activity && typeof activity === 'object' && isFiniteNum(activity.calls) && isFiniteNum(activity.failed)) {
+      const calls = Math.max(0, Math.round(activity.calls));
+      const failed = Math.max(0, Math.round(activity.failed));
+      const callText = calls === 1 ? '1 call' : calls + ' calls';
+      const failText = failed === 1 ? '1 failed' : failed + ' failed';
+      let line = 'Today: ' + callText + ', ' + failText + '.';
+      if (isFiniteNum(activity.last_ok)) {
+        const when = formatShortTime(activity.last_ok);
+        if (when && when !== 'unknown time') {
+          line += ' Last success ' + when + '.';
+        }
+      }
+      wrap.appendChild(createEl('p', 'account-activity-line', line));
+    }
+    wrap.appendChild(createEl('p', 'account-activity-line', 'No usage meter for this service'));
+    return wrap;
+  }
+
+  function renderAccountCard(account) {
+    const status = accountStatus(account);
+    const level = accountBadgeLevel(status);
+    const reason = accountErrorReason(account && account.error);
+    const stale = Boolean(account && account.stale);
+    const card = createEl('article', 'account-card level-' + level + (reason || stale ? ' is-muted' : ''));
+
+    if (reason || stale) {
+      const when = formatWeekdayTime(account.read_at);
+      let text = when ? 'No reading since ' + when : 'No reading yet';
+      if (reason) {
+        text += ': ' + reason;
+      }
+      card.appendChild(createEl('p', 'account-reason', text));
+    }
+
+    const head = createEl('div', 'account-head');
+    const label = account && typeof account.label === 'string' && account.label.trim()
+      ? account.label.trim()
+      : 'Account';
+    head.appendChild(createEl('h3', 'account-label', label));
+    head.appendChild(createEl('span', 'account-badge badge-' + level, accountBadgeText(account, status)));
+    card.appendChild(head);
+
+    const limits = Array.isArray(account && account.limits) ? account.limits : [];
+    if (account && account.blocked === true && status === 'out' && !isFiniteNum(account.until) && !anyLimitAt100(limits)) {
+      card.appendChild(createEl('p', 'account-blocked', 'usage blocked by the service'));
+    }
+
+    if (account && account.kind === 'activity') {
+      card.appendChild(renderActivityLines(account.activity));
+    } else {
+      for (const limit of limits) {
+        if (limit && typeof limit === 'object') {
+          card.appendChild(renderAccountLimit(limit));
+        }
+      }
+    }
+
+    if (account && isFiniteNum(account.age_s)) {
+      const age = account.age_s + elapsedSinceFetchSec();
+      let text = 'as of ' + formatAge(age);
+      if (typeof account.host === 'string' && account.host.trim()) {
+        text += ' from ' + account.host.trim();
+      }
+      card.appendChild(createEl('p', 'account-asof', text));
+    }
+    return card;
+  }
+
+  function renderAccounts(data) {
+    const accounts = data && data.accounts;
+    if (!dom.accountsPanel || !dom.accountsList) {
+      return;
+    }
+    clearNode(dom.accountsList);
+    let shown = 0;
+    if (Array.isArray(accounts)) {
+      for (const account of accounts) {
+        if (!account || typeof account !== 'object') {
+          continue;
+        }
+        dom.accountsList.appendChild(renderAccountCard(account));
+        shown += 1;
+      }
+    }
+    setAccountsShown(shown > 0);
+  }
+
+  // The wide two-column layout hangs on body.has-accounts, so a page with
+  // no other accounts keeps the one-column layout at every width.
+  function setAccountsShown(shown) {
+    if (dom.accountsPanel) {
+      dom.accountsPanel.hidden = !shown;
+    }
+    document.body.classList.toggle('has-accounts', shown);
+  }
+
   function renderWarnings(data) {
     const warnings = Array.isArray(data && data.warnings) ? data.warnings : [];
     clearNode(dom.warningsList);
@@ -927,6 +1204,12 @@
 
   function renderAll(data) {
     renderWeekly(data);
+    try {
+      renderAccounts(data);
+    } catch (_err) {
+      // A fault in the other-accounts panel must never stop the Claude panels below from rendering.
+      setAccountsShown(false);
+    }
     renderFiveHour(data);
     renderClimb(data);
     renderModels(data);
