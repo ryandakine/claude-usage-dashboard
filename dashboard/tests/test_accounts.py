@@ -580,7 +580,7 @@ def test_a4_counts_only_today_and_this_provider(tmp_path, phoenix_time):
         {'ts': '2026-12-14T03:00:00-0700', 'provider': 'grok', 'ok': True},
         'this line is not json',
     ])
-    now = 1797300000  # 2026-12-14T17:00:00-0700, so every line above is "today"
+    now = 1797300000  # 2026-12-14T19:00:00-0700, so every line above is "today"
     got = reading(a.read_activity(str(log), 'grok', now=now))
     activity = got['activity']
     assert activity['calls'] == 3 and activity['failed'] == 1
@@ -603,7 +603,7 @@ def test_a4_broken_lines_are_skipped(tmp_path, phoenix_time):
                     + json.dumps(good).encode() + b'\n'
                     + json.dumps(dict(good, ts='not-a-time')).encode() + b'\n'
                     + json.dumps({'provider': 'grok', 'ok': True}).encode() + b'\n')
-    got = reading(a.read_activity(str(log), 'grok', now=1797300000))  # 2026-12-14T17:00:00-0700
+    got = reading(a.read_activity(str(log), 'grok', now=1797300000))  # 2026-12-14T19:00:00-0700
     assert got['activity']['calls'] == 1 and got['activity']['failed'] == 0
     assert got['activity']['last_ok'] == 1797246000  # 2026-12-14T04:00:00-0700
 

@@ -115,7 +115,8 @@ def test_a5_schema_2_with_accounts_is_accepted():
     lambda p: p['accounts'][0]['limits'][0].update(used_pct='58'),
     lambda p: p['accounts'][0]['limits'][0].update(resets_at=NOW - 9 * 86400 - 1),
     lambda p: p['accounts'][0]['limits'][0].update(resets_at=NOW + 366 * 86400 + 1),
-    lambda p: p['accounts'][0].update(activity={'calls': 1}),
+    # A complete activity object, so only the "meter has no activity" rule is broken.
+    lambda p: p['accounts'][0].update(activity=activity()['activity']),
     lambda p: p['accounts'].append(dict(activity(), limits=limits((300, 1, None)))),
     lambda p: p['accounts'].append(dict(activity(), blocked=False)),
     lambda p: p['accounts'][0].update(**activity(activity={'day_start': NOW, 'calls': 1, 'failed': 0,
@@ -214,6 +215,9 @@ def test_a6_out_until_the_later_of_two_spent_resets():
     """A6: with two spent windows the account is back at the later reset, not the earlier one."""
     got = card('rig', account(limits=limits((300, 100, NOW + 4000), (10080, 100, NOW + 50000))))
     assert got['status'] == 'out' and got['until'] == NOW + 50000
+    # The later reset can be the first one listed: a week that ends before the 5-hour window does.
+    swapped = card('rig', account(limits=limits((300, 100, NOW + 15000), (10080, 100, NOW + 4000))))
+    assert swapped['status'] == 'out' and swapped['until'] == NOW + 15000
 
 
 def test_a6_limit_without_a_reset_time_expires_after_one_window():
