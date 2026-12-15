@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew and deploy the dashboard certificate
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/usage-cert.env
+ExecStart=%h/bin/usage-cert-reconcile

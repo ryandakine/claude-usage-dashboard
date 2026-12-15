@@ -1,0 +1,4 @@
+#!/bin/bash
+# Wrapper so every certbot call for the dashboard name uses the same private folders.
+B=$HOME/.local/share/usage-cert
+exec "$B/venv/bin/certbot" --config-dir "$B/config" --work-dir "$B/work" --logs-dir "$B/logs" "$@"

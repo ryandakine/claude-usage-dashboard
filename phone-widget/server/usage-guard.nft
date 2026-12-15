@@ -1,0 +1,10 @@
+# Only Tailscale (and loopback) may reach the usage.example.com front on 100.64.0.10:443.
+# Own table; touches no other ruleset (Tailscale/Docker tables untouched).
+table inet usage_guard
+delete table inet usage_guard
+table inet usage_guard {
+	chain input {
+		type filter hook input priority 0; policy accept;
+		iifname != { "tailscale0", "lo" } ip daddr 100.64.0.10 meta l4proto { tcp, udp } th dport 443 drop
+	}
+}

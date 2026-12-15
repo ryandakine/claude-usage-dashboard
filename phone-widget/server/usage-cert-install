@@ -1,0 +1,25 @@
+#!/bin/bash
+# Install a cert+key pair for the dashboard name from a tar on stdin (fullchain.pem, privkey.pem).
+# Usage: usage-cert-install <name>
+# Checks the pair, writes a new dated dir, flips the "live" symlink, validates Caddy, restarts it,
+# and flips back if anything fails. Keeps the last 3 dirs.
+set -euo pipefail
+D=/etc/caddy/certs; NAME=${1:?usage: usage-cert-install <dashboard name>}
+new="$D/$(date +%Y%m%d-%H%M%S)"; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tar -x -C "$tmp" -f - fullchain.pem privkey.pem
+openssl x509 -in "$tmp/fullchain.pem" -noout -checkend 0 >/dev/null || { echo "cert expired"; exit 1; }
+openssl x509 -in "$tmp/fullchain.pem" -noout -checkhost "$NAME" | grep -q "does match" || { echo "wrong name"; exit 1; }
+[ "$(openssl x509 -in "$tmp/fullchain.pem" -noout -pubkey)" = "$(openssl pkey -in "$tmp/privkey.pem" -pubout)" ] || { echo "key does not match cert"; exit 1; }
+install -d -m 0750 -o root -g caddy "$D" "$new"
+install -m 0644 -o root -g caddy "$tmp/fullchain.pem" "$new/fullchain.pem"
+install -m 0640 -o root -g caddy "$tmp/privkey.pem" "$new/privkey.pem"
+old=$(readlink "$D/live" || true)
+ln -sfn "$new" "$D/live.tmp" && mv -T "$D/live.tmp" "$D/live"
+if sudo -u caddy test -r "$D/live/privkey.pem" && caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 && systemctl restart caddy; then
+  ls -1d "$D"/20* | head -n -3 | xargs -r rm -rf
+  echo "installed $new"
+else
+  if [ -n "$old" ]; then ln -sfn "$old" "$D/live.tmp" && mv -T "$D/live.tmp" "$D/live" && systemctl restart caddy || true; else rm -f "$D/live"; fi
+  rm -rf "$new"
+  echo "install failed, rolled back to ${old:-nothing}"; exit 1
+fi

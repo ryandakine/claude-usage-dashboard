@@ -1,0 +1,33 @@
+{
+ "harness": "2.0",
+ "platform": "android",
+ "name": "AI usage lanes",
+ "prompt": "Home screen widget for the Claude usage dashboard: Claude weekly percent as the big number, the pace line, one row per outside AI account, tap opens the dashboard, refresh every 15 minutes",
+ "look": {
+  "level": 2,
+  "style": "Lane of four",
+  "move": "bars",
+  "idea": "How much Claude is left this week, and where",
+  "hero": "Claude weekly percent used",
+  "archetype": "level",
+  "palette": "yellow K of start.js, dark ink, deep olive at night",
+  "type": "default, hero bold, rows 15"
+ },
+ "hosts": [
+  "usage.example.com"
+ ],
+ "connector": null,
+ "updates": [
+  {
+   "kind": "poll",
+   "origin": "asked",
+   "words": "refresh every 15 minutes",
+   "minutes": 15
+  },
+  {
+   "kind": "clock",
+   "origin": "inferred",
+   "every": 30
+  }
+ ]
+}

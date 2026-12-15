@@ -1,0 +1,13 @@
+[Unit]
+Description=nft guard: dashboard HTTPS front reachable only via Tailscale
+After=nftables.service network-pre.target
+Before=caddy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/usage-guard.nft
+ExecStop=/usr/sbin/nft delete table inet usage_guard
+
+[Install]
+WantedBy=multi-user.target

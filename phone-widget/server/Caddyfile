@@ -1,0 +1,15 @@
+# usage.example.com: tailnet-only TLS front for the usage dashboard (phone widget).
+# Cert is issued on the machine that holds the DNS token (certbot DNS-01) and installed by /usr/local/sbin/usage-cert-install.
+{
+	auto_https off
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://usage.example.com:443 {
+	bind 100.64.0.10
+	tls /etc/caddy/certs/live/fullchain.pem /etc/caddy/certs/live/privkey.pem
+	reverse_proxy 127.0.0.1:8790
+}

@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+dashboard/local/
+*.token
+*.db
+*.ini
+*.env
+.claude/
+phone-widget/replies.json

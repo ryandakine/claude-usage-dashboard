@@ -1,0 +1,40 @@
+#!/bin/bash
+# Keep the dashboard name's certificate fresh (phone widget). Runs on the machine that holds the DNS token.
+# Settings come from the environment (see usage-cert.service and phone-widget/README.md).
+# 1) certbot renew on this machine (DNS-01 via Cloudflare; only acts when due)
+# 2) compare the cert the server actually serves with the local copy; install via the server helper on mismatch
+# 3) phone notification if the served cert ends within 14 days or cannot be read
+set -u
+NAME=${CERT_NAME:?set CERT_NAME, e.g. usage.example.com}
+ADDR=${SERVER_ADDR:?set SERVER_ADDR, the Tailscale address of the dashboard server}
+SSH_HOST=${SSH_HOST:?set SSH_HOST, the ssh name of the dashboard server}
+PHONE=${PHONE_ADB:-}   # optional: adb serial of an Android phone for alerts
+LIVE=$HOME/.local/share/usage-cert/config/live/$NAME
+log() { echo "$(date '+%F %T') $*"; }
+alert() {
+  log "ALERT: $1"
+  [ -n "$PHONE" ] || return 0
+  adb connect "$PHONE" >/dev/null 2>&1
+  adb -s "$PHONE" shell cmd notification post -S bigtext -t "'Usage widget certificate'" usagecert "'$1'" >/dev/null 2>&1
+}
+served_fp() { timeout 20 openssl s_client -connect "$ADDR:443" -servername "$NAME" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null; }
+
+fail=0
+if ! "$HOME/bin/usage-cert" renew --quiet --no-random-sleep-on-renew > >(grep -v -i -E 'deprecat|dsa') 2>&1; then log "certbot renew failed"; fail=1; fi
+want=$(openssl x509 -in "$LIVE/cert.pem" -noout -fingerprint -sha256)
+have=$(served_fp)
+if [ "$have" != "$want" ]; then
+  log "served cert differs (${have:-none}); installing"
+  if tar -C "$LIVE" -chf - fullchain.pem privkey.pem | ssh -o BatchMode=yes -o ConnectTimeout=20 "$SSH_HOST" sudo -n /usr/local/sbin/usage-cert-install "$NAME"; then
+    sleep 3; have=$(served_fp)
+  else
+    log "install over ssh failed"; fail=1
+  fi
+fi
+end=$(timeout 20 openssl s_client -connect "$ADDR:443" -servername "$NAME" </dev/null 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+if [ -z "$end" ]; then alert "Cannot read the certificate on $NAME (server or Caddy down?). Run: usage-cert-reconcile"; exit 1; fi
+days=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
+log "served cert ends $end ($days days); matches local copy: $([ "$have" = "$want" ] && echo yes || echo no)"
+[ "$have" = "$want" ] || fail=1
+[ "$days" -lt 14 ] && { alert "Certificate for $NAME ends in $days days. Run: usage-cert-reconcile"; fail=1; }
+exit $fail
