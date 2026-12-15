@@ -115,7 +115,9 @@ def _account_entry(entry, cached, now):
         if entry['kind'] == 'activity':
             result = accounts_module.read_activity(entry['log'], entry['provider'],
                                                     entry.get('cooldown_file'), now)
-            body = {'checked_at': now, 'read_at': now, 'error': result.error, 'blocked': None,
+            # A read that failed has no reading, so it has no reading time either.
+            body = {'checked_at': now, 'read_at': None if result.error else now,
+                    'error': result.error, 'blocked': None,
                     'limits': [], 'activity': result.reading.get('activity')}
         else:
             body = dict(cached) if isinstance(cached, dict) else {}
@@ -152,7 +154,7 @@ def _load_cache(db, ids):
         if row['id'] in ids:
             try:
                 cache[row['id']] = json.loads(row['entry_json'])
-            except ValueError:
+            except (ValueError, RecursionError):
                 cache[row['id']] = {}
     return cache
 
@@ -320,7 +322,9 @@ def refresh_accounts(config, state_dir, now=None, force=False):
                 checked = accounts_module.last_checked(cache.get(entry['id']), now)
                 if force or checked is None or now - checked >= interval:
                     due.append(entry)
-            results = accounts_module.refresh_accounts(due, cache, now)
+            # A hand run must show every account, so only the timer run has a budget.
+            results = accounts_module.refresh_accounts(due, cache, now,
+                                                       budget=float('inf') if force else None)
             with db:
                 for name, result in results.items():
                     at = now if result.at is None else result.at
@@ -339,7 +343,7 @@ def refresh_accounts(config, state_dir, now=None, force=False):
         finally:
             db.close()
     except Exception as error:
-        print('accounts refresh failed: ' + str(error), file=sys.stderr)
+        print('accounts refresh failed: ' + type(error).__name__, file=sys.stderr)
 
 
 def post_snapshot(url, token, payload):

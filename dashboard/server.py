@@ -213,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
             core.validate_snapshot(payload, self.server.store.clock())
             if payload['host'] not in self.server.store.config['hosts']:
                 return self.reply(403, {'error':'host not allowed'})
-        except (ValueError, TypeError, KeyError, RecursionError, TimeoutError):
+        except (ValueError, TypeError, KeyError, RecursionError, OverflowError, TimeoutError):
             return self.reply(400, {'error':'invalid snapshot'})
         self.server.store.ingest(payload)
         self.reply(200, {'ok':True})

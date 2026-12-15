@@ -32,17 +32,26 @@ def reading(result):
 
 # --- A1: the Gemini numbers on the page must be the CLI's numbers, read safely. ---
 
+OTHER_MODELS = [
+    {'id': '3p-weekly', 'window': 'weekly', 'remaining_fraction': 0.98,
+     'reset_time': '2026-12-21T23:42:28Z'},
+    {'id': '3p-5h', 'window': '5h', 'remaining_fraction': 0.95,
+     'reset_time': '2026-12-15T04:42:28Z'}]
+
+
 def test_a1_gemini_limits_order_percent_and_reset(tmp_path):
-    """A1: only gemini- buckets, shortest window first, used = 100*(1-remaining)."""
-    body = gemini_reply([
-        {'id': 'gemini-weekly', 'window': 'weekly', 'remaining_fraction': 0.61,
-         'reset_time': '2026-12-21T04:51:54Z'},
-        {'id': 'gemini-5h', 'window': '5h', 'remaining_fraction': 0.49,
-         'reset_time': '2026-12-15T03:39:06Z'},
-        {'id': '3p-weekly', 'window': 'weekly', 'remaining_fraction': 0.98,
-         'reset_time': '2026-12-21T23:42:28Z'},
-        {'id': '3p-5h', 'window': '5h', 'remaining_fraction': 0.95,
-         'reset_time': '2026-12-15T04:42:28Z'}])
+    """A1: only gemini- buckets, shortest window first, used = 100*(1-remaining).
+
+    The other-models group comes first, as a separate group: a reader that
+    forgot the gemini- rule would report its numbers (5 % and 2 %) instead.
+    """
+    body = json.dumps({'status': 'SUCCESS', 'command': {'name': 'usage', 'data': {'groups': [
+        {'name': 'Claude and GPT models', 'buckets': OTHER_MODELS},
+        {'name': 'Gemini Models', 'buckets': [
+            {'id': 'gemini-weekly', 'window': 'weekly', 'remaining_fraction': 0.61,
+             'reset_time': '2026-12-21T04:51:54Z'},
+            {'id': 'gemini-5h', 'window': '5h', 'remaining_fraction': 0.49,
+             'reset_time': '2026-12-15T03:39:06Z'}]}]}}})
     program = stub(tmp_path, 'agy', 'import sys\nprint(' + repr(body) + ')\n')
     got = reading(a.read_gemini(str(program)))
     assert [limit['window_minutes'] for limit in got['limits']] == [300, 10080]
@@ -54,6 +63,12 @@ def test_a1_gemini_limits_order_percent_and_reset(tmp_path):
     assert datetime.fromtimestamp(got['limits'][1]['resets_at'], timezone.utc) == \
         datetime(2026, 12, 21, 4, 51, 54, tzinfo=timezone.utc)
     assert got['blocked'] is None
+
+
+def test_a1_the_other_models_allowance_alone_is_not_a_reading(tmp_path):
+    """A1 (D13): a reply that holds only the other-models allowance has no usable limit."""
+    program = stub(tmp_path, 'agy', 'print(' + repr(gemini_reply(OTHER_MODELS)) + ')\n')
+    assert a.read_gemini(str(program)).error == 'bad-output'
 
 
 @pytest.mark.parametrize('fraction,expected', [(0.0004, 99.9), (0, 100.0), (1.4, 0.0), (-0.2, 100.0)])
@@ -517,6 +532,44 @@ def phoenix_time():
     time.tzset()
 
 
+@pytest.fixture
+def denver_time():
+    """A zone with daylight saving: seven hours behind UTC in winter, six in summer."""
+    old = os.environ.get('TZ')
+    os.environ['TZ'] = 'America/Denver'
+    time.tzset()
+    yield
+    if old is None:
+        os.environ.pop('TZ', None)
+    else:
+        os.environ['TZ'] = old
+    time.tzset()
+
+
+@pytest.mark.parametrize('now_text,before,after', [
+    # Clocks go forward on 2026-03-08: by noon the offset is -0600, at midnight it was -0700.
+    ('2026-03-08T12:00:00-0600', '2026-03-07T23:30:00-0700', '2026-03-08T00:30:00-0700'),
+    # Clocks go back on 2026-11-01: by noon the offset is -0700, at midnight it was -0600.
+    ('2026-11-01T12:00:00-0700', '2026-10-31T23:30:00-0600', '2026-11-01T00:30:00-0600'),
+])
+def test_a4_today_starts_at_local_midnight_on_a_clock_change_day(tmp_path, denver_time, now_text,
+                                                                  before, after):
+    """A4: on a daylight-saving day "today" still starts at local midnight.
+
+    Midnight carries the offset in force at midnight, not the one in force now:
+    with the wrong one, the last half hour of yesterday is counted in spring
+    and the first half hour of today is lost in autumn.
+    """
+    from datetime import datetime
+    now = datetime.fromisoformat(now_text).timestamp()
+    log = activity_log(tmp_path, [{'ts': before, 'provider': 'grok', 'ok': False},
+                                  {'ts': after, 'provider': 'grok', 'ok': True}])
+    activity = reading(a.read_activity(str(log), 'grok', now=now))['activity']
+    assert activity['calls'] == 1 and activity['failed'] == 0
+    midnight = after[:11] + '00:00:00' + after[19:]
+    assert activity['day_start'] == datetime.fromisoformat(midnight).timestamp()
+
+
 def test_a4_counts_only_today_and_this_provider(tmp_path, phoenix_time):
     """A4: lines before local midnight and other providers are not counted."""
     log = activity_log(tmp_path, [
@@ -537,12 +590,22 @@ def test_a4_counts_only_today_and_this_provider(tmp_path, phoenix_time):
     assert 'CANARY' not in json.dumps(got)
 
 
-def test_a4_broken_lines_are_skipped(tmp_path):
-    """A4: lines that do not parse never fail the reading."""
-    log = activity_log(tmp_path, ['{', {'ts': 'not-a-time', 'provider': 'grok', 'ok': True},
-                                  {'provider': 'grok', 'ok': True}])
-    got = reading(a.read_activity(str(log), 'grok', now=NOW))
-    assert got['activity']['calls'] == 0
+def test_a4_broken_lines_are_skipped(tmp_path, phoenix_time):
+    """A4: lines that do not parse never fail the reading, and the good line still counts."""
+    good = {'ts': '2026-12-14T04:00:00-0700', 'provider': 'grok', 'ok': True}
+    log = tmp_path / 'log.jsonl'
+    # Raw bytes on purpose (json.dumps would turn broken text into a valid JSON string):
+    # half an object, plain words, bytes that are not text, an open list.
+    log.write_bytes(b'{"ts": "2026-12-14T03:00:00-0700", "provider": "gr\n'
+                    b'this line is not json\n'
+                    b'\xff\xfe\x00\x01 not text\n'
+                    b'[1, 2\n'
+                    + json.dumps(good).encode() + b'\n'
+                    + json.dumps(dict(good, ts='not-a-time')).encode() + b'\n'
+                    + json.dumps({'provider': 'grok', 'ok': True}).encode() + b'\n')
+    got = reading(a.read_activity(str(log), 'grok', now=1797300000))  # 2026-12-14T17:00:00-0700
+    assert got['activity']['calls'] == 1 and got['activity']['failed'] == 0
+    assert got['activity']['last_ok'] == 1797246000  # 2026-12-14T04:00:00-0700
 
 
 def test_a4_missing_log_is_log_missing(tmp_path):

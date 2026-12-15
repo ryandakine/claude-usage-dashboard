@@ -52,16 +52,27 @@ def test_a6_accounts_come_from_the_latest_snapshot(store):
 # --- A9: collectors upgrade one at a time, and accounts do not depend on the week. ---
 
 def test_a9_mixed_fleet(store):
-    """A9: a schema 2 host's accounts show even when its Claude window differs."""
-    store.ingest(snapshot(end=END))
-    other = with_accounts(snapshot(host='second.invalid', end=END + 604800), [entry()])
-    store.ingest(other)
+    """A9: a host's accounts show whatever Claude week its snapshot belongs to.
+
+    The schema 2 host is the one in the older Claude window here: its Claude
+    data is left out and named in a warning, and its accounts show all the same.
+    """
+    store.ingest(with_accounts(snapshot(host='second.invalid', end=END), [entry()]))
+    store.ingest(snapshot(end=END + 604800))
     summary = store.summary()
     assert [item['id'] for item in summary['accounts']] == ['codex-a']
     assert summary['accounts'][0]['host'] == 'second.invalid'
-    assert summary['total_cost'] == .01  # the other window contributes no Claude data
-    # The schema 1 host is the one left out of the Claude totals, so it is named.
-    assert any('example.invalid' in warning for warning in summary['warnings'])
+    assert summary['total_cost'] == .01  # only the newer window's host counts toward Claude
+    assert any('second.invalid' in warning for warning in summary['warnings'])
+
+
+def test_a5_a_number_too_large_for_a_float_is_refused(running):
+    """A5: a 400-digit number is an invalid snapshot (400); the handler does not fall over on it."""
+    port, _ = running
+    payload = with_accounts(snapshot(), [entry()])
+    payload['accounts'][0]['limits'][0]['used_pct'] = 10 ** 400
+    assert request(port, '/api/ingest', payload)[0] == 400
+    assert request(port, '/api/ingest', with_accounts(snapshot(), [entry()]))[0] == 200
 
 
 def test_a9_schema_1_is_still_accepted(running):

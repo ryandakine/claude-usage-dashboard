@@ -136,8 +136,8 @@ instead. Add the accounts by hand to the collector config after installing:
 ```
 
 `command` should point at the real launcher, not a wrapper whose interpreter
-lives somewhere else, because the collector only adds the launcher's own folder
-to the program's search path. Paths are expanded from `~` except where a command
+lives somewhere else, because the collector only adds the launcher's own folder,
+and the folder its real path resolves to, to the program's search path. Paths are expanded from `~` except where a command
 is sent to another machine. After every edit, check it:
 
 ```bash
@@ -147,9 +147,11 @@ python3 dashboard/collector.py --dry-run
 A valid config prints the snapshot and exits 0. An invalid one prints the reason
 and exits 1, and the Claude data is still collected either way. `--dry-run`
 reads every account each time it is run, so it shows what the programs answer
-now. On the timer each account is read at most once per `accounts_interval_s`
-seconds (default 600, from 120 to 86400), including accounts whose last read
-failed. A Codex account is read through `codex app-server --stdio`, a Gemini
+now. On the timer each Gemini and Codex account is read at most once per
+`accounts_interval_s` seconds (default 600, from 120 to 86400), including
+accounts whose last read failed; an activity account's log is read on every run.
+To point an existing card at a different account, give it a new `id`: under the
+old one, the previous account's last numbers show until the next read. A Codex account is read through `codex app-server --stdio`, a Gemini
 account through its `/quota` command; neither uses any model allowance.
 
 An activity account reads a JSON Lines run log. Each line has `ts` (local time

@@ -2,8 +2,9 @@
 import json
 from pathlib import Path
 
+from dashboard import server
 from dashboard import usage_core as core
-from dashboard.tests.test_accounts_core import account, limits
+from dashboard.tests.test_accounts_core import account, limits, snapshot
 
 FIXTURE = Path(__file__).parent / 'fixtures' / 'summary-accounts.json'
 CLOCK = 1797274980  # the fixture's generated_at
@@ -65,3 +66,23 @@ def test_a8_fixture_matches_the_summary_code():
     assert by_id['codex-c']['limits'][0]['reset_passed'] is True
     assert by_id['gemini-f']['read_at'] is None
     assert by_id['config-error']['error'] == 'config'
+
+
+def test_a8_a_real_store_hands_the_page_the_fixture(tmp_path):
+    """A8: the fixture's cards are what Store.summary() returns for the same snapshot, key for key.
+
+    The page is built and screenshotted against the fixture, so a key the
+    server adds, drops or renames on the way out must fail here.
+    """
+    fixture = json.loads(FIXTURE.read_text())
+    payload = snapshot(2, [entry for _, entry in entries()])
+    payload.update(host='desktop-a', sent_at=CLOCK,
+                   window={'start': CLOCK - 86400, 'end': CLOCK + 6 * 86400, 'guessed': False})
+    core.validate_snapshot(payload, CLOCK)
+    store = server.Store(tmp_path / 'dashboard.db', {'hosts': ['desktop-a'], 'token_sha256': '0' * 64},
+                         clock=lambda: CLOCK)
+    try:
+        store.ingest(payload)
+        assert store.summary()['accounts'] == fixture['accounts']
+    finally:
+        store.close()

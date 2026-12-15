@@ -60,6 +60,16 @@ def test_a5_schema_1_without_accounts_is_accepted():
     assert core.validate_snapshot(snapshot(), NOW)['schema'] == 1
 
 
+def test_a5_the_largest_allowed_snapshot_is_accepted():
+    """A5: exactly 20 accounts and exactly 4 limits are within the rules.
+
+    The refusals below are one past these, so each rests on its own rule.
+    """
+    many = [account(id='acct-%d' % n) for n in range(20)]
+    many[0]['limits'] = limits(*[(60 * n, 1, None) for n in range(1, 5)])
+    assert len(core.validate_snapshot(snapshot(2, many), NOW)['accounts']) == 20
+
+
 def test_a5_schema_2_with_accounts_is_accepted():
     """A5: schema 2 carries both kinds of account, nulls included."""
     payload = snapshot(2, [account(), activity(), account(id='gemini-a', label='Gemini A',
@@ -72,7 +82,7 @@ def test_a5_schema_2_with_accounts_is_accepted():
     lambda p: p.pop('accounts'),
     lambda p: p.update(schema=3),
     lambda p: p['accounts'].append(account(id='codex-a')),
-    lambda p: p.update(accounts=[account()] * 21),
+    lambda p: p.update(accounts=[account(id='acct-%d' % n) for n in range(21)]),
     lambda p: p['accounts'][0].__setitem__('extra', 1),
     lambda p: p['accounts'][0].pop('activity'),
     lambda p: p['accounts'][0].update(id='Codex'),
@@ -90,7 +100,7 @@ def test_a5_schema_2_with_accounts_is_accepted():
     lambda p: p['accounts'][0].update(error='nope'),
     lambda p: p['accounts'][0].update(error=''),
     lambda p: p['accounts'][0].update(blocked='yes'),
-    lambda p: p['accounts'][0].update(limits=account()['limits'] * 3),
+    lambda p: p['accounts'][0].update(limits=limits(*[(60 * n, 1, None) for n in range(1, 6)])),
     lambda p: p['accounts'][0]['limits'][0].__setitem__('extra', 1),
     lambda p: p['accounts'][0]['limits'][0].pop('resets_at'),
     lambda p: p['accounts'][0]['limits'][0].update(window_minutes=True),
@@ -106,9 +116,8 @@ def test_a5_schema_2_with_accounts_is_accepted():
     lambda p: p['accounts'][0]['limits'][0].update(resets_at=NOW - 9 * 86400 - 1),
     lambda p: p['accounts'][0]['limits'][0].update(resets_at=NOW + 366 * 86400 + 1),
     lambda p: p['accounts'][0].update(activity={'calls': 1}),
-    lambda p: p['accounts'].append(activity(limits=[{'window_minutes': 300, 'used_pct': 1,
-                                                     'resets_at': None}])),
-    lambda p: p['accounts'].append(activity(blocked=False)),
+    lambda p: p['accounts'].append(dict(activity(), limits=limits((300, 1, None)))),
+    lambda p: p['accounts'].append(dict(activity(), blocked=False)),
     lambda p: p['accounts'][0].update(**activity(activity={'day_start': NOW, 'calls': 1, 'failed': 0,
         'last_ok': None, 'last_failed': None, 'cooldown_until': None, 'extra': 1})),
 ])
@@ -199,6 +208,12 @@ def test_a6_blocked_with_a_spent_limit_keeps_that_limits_time():
     """A6: rule 2 wins over the block, so OUT carries the spent limit's reset time."""
     got = card('rig', account(blocked=True, limits=limits((300, 100, NOW + 4000))))
     assert got['status'] == 'out' and got['until'] == NOW + 4000
+
+
+def test_a6_out_until_the_later_of_two_spent_resets():
+    """A6: with two spent windows the account is back at the later reset, not the earlier one."""
+    got = card('rig', account(limits=limits((300, 100, NOW + 4000), (10080, 100, NOW + 50000))))
+    assert got['status'] == 'out' and got['until'] == NOW + 50000
 
 
 def test_a6_limit_without_a_reset_time_expires_after_one_window():

@@ -1071,7 +1071,7 @@
     const fill = createEl('div', 'acct-fill fill-' + level);
     if (hasPct) {
       const clamped = Math.max(0, Math.min(100, limit.used_pct));
-      track.setAttribute('aria-valuenow', String(Math.round(clamped)));
+      track.setAttribute('aria-valuenow', String(Math.round(clamped * 10) / 10));
       fill.style.width = clamped.toFixed(1) + '%';
     } else {
       track.setAttribute('aria-valuenow', '0');

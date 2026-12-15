@@ -16,12 +16,14 @@ CANARIES = ('CANARY-ACCOUNT', 'canary.user@example.invalid', 'CANARY-PLAN', 'CAN
 SSH_HOST = 'canary-host'
 
 
-def gemini_body():
+def gemini_body(now):
+    # Every time in this test comes from the one `now`, so it passes on any day and across midnight.
+    reset = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now + 4000))
     return json.dumps({'status': 'SUCCESS', 'account': 'CANARY-ACCOUNT',
                        'email': 'canary.user@example.invalid', 'plan': 'CANARY-PLAN',
                        'command': {'data': {'groups': [{'name': 'CANARY-UPSELL', 'buckets': [
                            {'id': 'gemini-5h', 'window': '5h', 'remaining_fraction': 0.5,
-                            'reset_time': '2026-12-15T03:39:06Z', 'description': 'CANARY-UPSELL'}]}]}}})
+                            'reset_time': reset, 'description': 'CANARY-UPSELL'}]}]}}})
 
 
 def test_a7_canaries_never_leave_the_collector(tmp_path, monkeypatch):
@@ -42,7 +44,7 @@ def test_a7_canaries_never_leave_the_collector(tmp_path, monkeypatch):
     now = time.time()
     meter.write_text(json.dumps({'ts': now - 10, 'seven_day': {'used_percentage': 34,
                      'resets_at': now + 2 * 86400}, 'five_hour': None}))
-    good = stub(tmp_path, 'good', 'print(' + repr(gemini_body()) + ')\n')
+    good = stub(tmp_path, 'good', 'print(' + repr(gemini_body(now)) + ')\n')
     codex, _ = codex_stub(tmp_path, 'codex', [rate_limits(
         {'usedPercent': 5, 'windowDurationMins': 300, 'resetsAt': now + 4000}, allowed=True)],
         before=[rpc_line({'method': 'account/changed',
@@ -54,7 +56,7 @@ def test_a7_canaries_never_leave_the_collector(tmp_path, monkeypatch):
                           'print("CANARY-STDERR", file=sys.stderr)\nsys.exit(1)\n')
     monkeypatch.setenv('PATH', str(path_dir) + os.pathsep + os.environ['PATH'])
     log = tmp_path / 'log.jsonl'
-    log.write_text(json.dumps({'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'provider': 'grok',
+    log.write_text(json.dumps({'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(now)), 'provider': 'grok',
                                'ok': True, 'detail': 'CANARY-LOG'}) + '\n')
     cooldown = tmp_path / 'cooldown'
     cooldown.write_text(json.dumps({'until': now + 3600, 'why': 'CANARY-LOG'}))

@@ -25,9 +25,11 @@ def stub(directory, name, body):
 
 
 def reply(fraction=0.5):
+    # The reset lies ahead of the clock, so nothing here depends on the day the tests run.
+    reset = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 4000))
     return json.dumps({'status': 'SUCCESS', 'command': {'data': {'groups': [{'buckets': [
         {'id': 'gemini-5h', 'window': '5h', 'remaining_fraction': fraction,
-         'reset_time': '2026-12-15T03:39:06Z'}]}]}}})
+         'reset_time': reset}]}]}}})
 
 
 def gemini(directory, name, body):
@@ -274,6 +276,8 @@ def test_a3_poisoned_cache_rows_still_validate(tree, tmp_path, monkeypatch):
         'checked_at in the future': lambda now: row(now, checked_at=now + 86400),
         'checked_at not a number': lambda now: row(now, checked_at='yesterday'),
         'checked_at NaN': lambda now: row(now, checked_at=float('nan')),
+        'checked_at too large for a float': lambda now: row(now, checked_at=10 ** 400),
+        'nested too deep to decode': lambda now: '[' * 100000 + ']' * 100000,
         'window a boolean': lambda now: row(now, limits=limit(now, window_minutes=True)),
         'percent NaN': lambda now: row(now, limits=limit(now, used_pct=float('nan'))),
         'reset time a string': lambda now: row(now, limits=limit(now, resets_at='soon')),
@@ -301,6 +305,46 @@ def test_a3_poisoned_cache_rows_still_validate(tree, tmp_path, monkeypatch):
         repaired = cached(state)['gemini-a']
         assert repaired['error'] is None and repaired['limits'][0]['used_pct'] == 50.0, name
         assert repaired['read_at'] == repaired['checked_at'] > c.time.time() - 60, name
+
+
+def test_a3_a_failed_activity_read_has_no_reading_time(tree, tmp_path, monkeypatch):
+    """A3: an activity account whose log cannot be read has a check time but no reading time.
+
+    With a fresh read_at the page would say "No reading since <now>" about a
+    card that never had a reading, and the failure would beat another host's
+    real reading of the same id when the server merges the hosts.
+    """
+    cfg, state, projects = tree
+    log = tmp_path / 'runs.jsonl'
+    accounts_of(cfg, {'id': 'grok', 'label': 'Grok', 'kind': 'activity', 'log': str(log),
+                      'provider': 'grok'})
+    sent = []
+    monkeypatch.setattr(c, 'post_snapshot', lambda url, token, payload: sent.append(payload) or 0)
+    assert run(cfg, state) == 0
+    entry = sent[0]['accounts'][0]
+    assert entry['error'] == 'log-missing' and entry['activity'] is None
+    assert entry['read_at'] is None and entry['checked_at'] == sent[0]['sent_at']
+    log.write_text('')  # the log appears; an empty log is a reading of zero calls
+    assert run(cfg, state) == 0
+    entry = sent[1]['accounts'][0]
+    assert entry['error'] is None and entry['activity']['calls'] == 0
+    assert entry['read_at'] == entry['checked_at'] == sent[1]['sent_at']
+
+
+def test_a3_a_refresh_fault_goes_to_stderr_by_kind_only(tree, tmp_path, monkeypatch, capsys):
+    """A3 (plan 5): a fault in the refresh pass is named by its kind; its text never reaches stderr."""
+    cfg, state, projects = tree
+    accounts_of(cfg, gemini(tmp_path, 'agy', 'print(' + repr(reply()) + ')\n'))
+    monkeypatch.setattr(c, 'post_snapshot', lambda *args: 0)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('CANARY text that a program printed')
+
+    monkeypatch.setattr(accounts_module, 'refresh_accounts', broken)
+    capsys.readouterr()
+    assert run(cfg, state) == 0  # the exit code stays the Claude run's
+    err = capsys.readouterr().err
+    assert 'accounts refresh failed: RuntimeError' in err and 'CANARY' not in err
 
 
 def test_a3_a_failed_read_after_a_poisoned_row_stores_a_clean_one(tree, tmp_path, monkeypatch):
@@ -386,6 +430,25 @@ def test_a3_dry_run_reads_now_without_touching_the_real_cache(tree, tmp_path, mo
     printed = json.loads(capsys.readouterr().out)
     assert printed['accounts'][0]['limits'][0]['used_pct'] == 90.0
     assert cached(state)['agy']['limits'][0]['used_pct'] == 75.0
+
+
+def test_a3_dry_run_reads_every_account_whatever_the_budget(tree, tmp_path, monkeypatch, capsys):
+    """A3 (D5): the pass budget is for the timer; a hand run reads every account.
+
+    A hand run that stopped at the budget would print an old or empty reading
+    for the accounts it skipped and still exit 0.
+    """
+    monkeypatch.setattr(accounts_module, 'ACCOUNTS_BUDGET_S', 0)
+    cfg, state, projects = tree
+    accounts_of(cfg, gemini(tmp_path / 'a', 'a', 'print(' + repr(reply(0.5)) + ')\n'),
+                gemini(tmp_path / 'b', 'b', 'print(' + repr(reply(0.25)) + ')\n'))
+    monkeypatch.setattr(c, 'post_snapshot', lambda *args: 0)
+    assert run(cfg, state) == 0
+    assert cached(state) == {}  # with the budget at zero the timer run starts no read
+    capsys.readouterr()
+    assert run(cfg, state, dry_run=True) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert [entry['limits'][0]['used_pct'] for entry in printed['accounts']] == [50.0, 75.0]
 
 
 @pytest.mark.parametrize('break_it', [

@@ -55,7 +55,8 @@ class Result:
 
 
 def _finite(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    # An int is finite whatever its size; math.isfinite raises on one too large for a float.
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def _clamp(value, low, high):
@@ -341,7 +342,9 @@ def read_activity(log, provider, cooldown_file=None, now=None):
             if size > len(data):
                 data = data.split(b'\n', 1)[-1] if b'\n' in data else b''
             lines = data.split(b'\n')
-        day_start = core.datetime.fromtimestamp(now).astimezone().replace(
+        # Naive local time: .timestamp() then applies the offset in force at midnight,
+        # which on a daylight-saving day differs from the offset in force now.
+        day_start = core.datetime.fromtimestamp(now).replace(
             hour=0, minute=0, second=0, microsecond=0).timestamp()
         calls = failed = 0
         last_ok = last_failed = None
