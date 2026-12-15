@@ -53,7 +53,8 @@ assume Cloudflare DNS and a Debian server; replace `usage.example.com`,
    python3 -m venv ~/.local/share/usage-cert/venv
    ~/.local/share/usage-cert/venv/bin/pip install certbot certbot-dns-cloudflare
    install -m 0755 server/usage-cert server/usage-cert-reconcile ~/bin/
-   umask 077; echo "dns_cloudflare_api_token = <zone DNS edit token>" > ~/.local/share/usage-cert/cloudflare.ini
+   read -rsp "Cloudflare zone DNS edit token: " T; echo
+   (umask 077; printf 'dns_cloudflare_api_token = %s\n' "$T" > ~/.local/share/usage-cert/cloudflare.ini); unset T
    ~/bin/usage-cert certonly --non-interactive --agree-tos --register-unsafely-without-email \
      --dns-cloudflare --dns-cloudflare-credentials ~/.local/share/usage-cert/cloudflare.ini \
      --key-type ecdsa -d usage.example.com
@@ -116,3 +117,8 @@ can change.
 - The pace line says "No pace yet" for the first day of each week, until the
   dashboard has enough data to project.
 - The firewall guard has not been tested from a LAN device without Tailscale.
+- Debian's stock `/etc/nftables.conf` starts with `flush ruleset`. Starting or
+  reloading `nftables.service` with it wipes every table, including Docker's,
+  Tailscale's and this guard. The guard comes back on an nftables reload or
+  restart, but not when the service is started from stopped. After any such
+  flush, run `sudo systemctl restart docker tailscaled usage-guard`.

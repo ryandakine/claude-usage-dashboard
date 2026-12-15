@@ -1,12 +1,16 @@
 [Unit]
 Description=nft guard: dashboard HTTPS front reachable only via Tailscale
 After=nftables.service network-pre.target
+# A reload or restart of nftables (whose config starts with "flush ruleset") re-adds the guard.
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 Before=caddy.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/nft -f /etc/usage-guard.nft
+ExecReload=/usr/sbin/nft -f /etc/usage-guard.nft
 ExecStop=/usr/sbin/nft delete table inet usage_guard
 
 [Install]

@@ -6,7 +6,10 @@
 set -euo pipefail
 D=/etc/caddy/certs; NAME=${1:?usage: usage-cert-install <dashboard name>}
 new="$D/$(date +%Y%m%d-%H%M%S)"; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-tar -x -C "$tmp" -f - fullchain.pem privkey.pem
+tar -x --no-same-owner --no-same-permissions -C "$tmp" -f - fullchain.pem privkey.pem
+for f in fullchain.pem privkey.pem; do
+  [ -f "$tmp/$f" ] && [ ! -L "$tmp/$f" ] && [ "$(stat -c %s "$tmp/$f")" -lt 65536 ] || { echo "$f must be a small regular file"; exit 1; }
+done
 openssl x509 -in "$tmp/fullchain.pem" -noout -checkend 0 >/dev/null || { echo "cert expired"; exit 1; }
 openssl x509 -in "$tmp/fullchain.pem" -noout -checkhost "$NAME" | grep -q "does match" || { echo "wrong name"; exit 1; }
 [ "$(openssl x509 -in "$tmp/fullchain.pem" -noout -pubkey)" = "$(openssl pkey -in "$tmp/privkey.pem" -pubout)" ] || { echo "key does not match cert"; exit 1; }

@@ -4,7 +4,7 @@
 # 1) certbot renew on this machine (DNS-01 via Cloudflare; only acts when due)
 # 2) compare the cert the server actually serves with the local copy; install via the server helper on mismatch
 # 3) phone notification if the served cert ends within 14 days or cannot be read
-set -u
+set -u -o pipefail
 NAME=${CERT_NAME:?set CERT_NAME, e.g. usage.example.com}
 ADDR=${SERVER_ADDR:?set SERVER_ADDR, the Tailscale address of the dashboard server}
 SSH_HOST=${SSH_HOST:?set SSH_HOST, the ssh name of the dashboard server}
@@ -23,6 +23,7 @@ fail=0
 if ! "$HOME/bin/usage-cert" renew --quiet --no-random-sleep-on-renew > >(grep -v -i -E 'deprecat|dsa') 2>&1; then log "certbot renew failed"; fail=1; fi
 want=$(openssl x509 -in "$LIVE/cert.pem" -noout -fingerprint -sha256)
 have=$(served_fp)
+[ -n "$want" ] || { alert "No local certificate for $NAME. Run: usage-cert-reconcile"; exit 1; }
 if [ "$have" != "$want" ]; then
   log "served cert differs (${have:-none}); installing"
   if tar -C "$LIVE" -chf - fullchain.pem privkey.pem | ssh -o BatchMode=yes -o ConnectTimeout=20 "$SSH_HOST" sudo -n /usr/local/sbin/usage-cert-install "$NAME"; then
