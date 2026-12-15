@@ -116,7 +116,7 @@ def atomic_json(path, value, mode=0o600):
 
 def copy_runtime(target, server=False):
     target.mkdir(parents=True,exist_ok=True)
-    for name in ('usage_core.py','collector.py','readout.py') + (('server.py','README.md') if server else ()):
+    for name in ('usage_core.py','collector.py','readout.py','accounts.py') + (('server.py','README.md') if server else ()):
         shutil.copyfile(source/name,target/name)
         (target/name).chmod(0o644)
     if server:

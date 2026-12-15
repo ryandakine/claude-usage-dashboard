@@ -59,6 +59,9 @@ def test_f11_collector_reinstall(sandbox):
         loaded=collector.load_config(config)
         assert collector.read_token(loaded['token_file'])==f'token-{n}'
         assert 'Payload:' in result.stdout
+        # The installed collector imports accounts.py, so the installer has to copy it too.
+        installed=sandbox/'.local/share/usage-dashboard'
+        assert {p.name for p in installed.glob('*.py')}=={'usage_core.py','collector.py','readout.py','accounts.py'}
 
 
 LAYOUT=['panel1:right:0:systray@cinnamon.org:3','panel1:right:1:xapp-status@cinnamon.org:4',

@@ -1,0 +1,562 @@
+{
+  "generated_at": 1797274980,
+  "thresholds": [
+    70,
+    90,
+    93
+  ],
+  "weekly": {
+    "pct": 34.0,
+    "zone": "ok",
+    "zone_label": "OK",
+    "as_of": 1797274800,
+    "age_s": 180,
+    "stale": false,
+    "expired": false,
+    "source_host": "desktop-a",
+    "resets_at": 1797620400,
+    "window_start": 1797015600,
+    "projection": {
+      "available": true,
+      "available_at": 1797102000,
+      "landing_pct": 79.3,
+      "landing_zone": "cheaper",
+      "pace_per_hour": 0.4722,
+      "stop_at": null,
+      "stop_now": false,
+      "stop_maybe_passed": false
+    },
+    "climb": {
+      "last_1h": 1.4,
+      "last_24h": 11.2
+    },
+    "series": [
+      [
+        1797019200,
+        0.5
+      ],
+      [
+        1797037200,
+        2.0
+      ],
+      [
+        1797058800,
+        4.5
+      ],
+      [
+        1797080400,
+        7.0
+      ],
+      [
+        1797102000,
+        10.5
+      ],
+      [
+        1797123600,
+        13.0
+      ],
+      [
+        1797145200,
+        16.5
+      ],
+      [
+        1797166800,
+        19.0
+      ],
+      [
+        1797188400,
+        22.8
+      ],
+      [
+        1797210000,
+        25.5
+      ],
+      [
+        1797231600,
+        28.0
+      ],
+      [
+        1797253200,
+        31.2
+      ],
+      [
+        1797271200,
+        32.6
+      ],
+      [
+        1797274800,
+        34.0
+      ]
+    ]
+  },
+  "five_hour": {
+    "pct": 28.0,
+    "resets_at": 1797285600
+  },
+  "by_model": [
+    {
+      "model": "claude-opus-5-5",
+      "family": "opus",
+      "cost": 68.4,
+      "share": 0.5315,
+      "price_guessed": false,
+      "tokens": {
+        "in": 185000,
+        "out": 1420000,
+        "cache_read": 94000000,
+        "cw_5m": 420000,
+        "cw_1h": 2300000
+      }
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "family": "sonnet",
+      "cost": 36.2,
+      "share": 0.2813,
+      "price_guessed": false,
+      "tokens": {
+        "in": 410000,
+        "out": 1950000,
+        "cache_read": 72000000,
+        "cw_5m": 900000,
+        "cw_1h": 1600000
+      }
+    },
+    {
+      "model": "claude-fable-5-2",
+      "family": "fable",
+      "cost": 18.9,
+      "share": 0.1469,
+      "price_guessed": false,
+      "tokens": {
+        "in": 42000,
+        "out": 280000,
+        "cache_read": 19000000,
+        "cw_5m": 80000,
+        "cw_1h": 195000
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "family": "haiku",
+      "cost": 5.2,
+      "share": 0.0404,
+      "price_guessed": false,
+      "tokens": {
+        "in": 1200000,
+        "out": 3600000,
+        "cache_read": 48000000,
+        "cw_5m": 1500000,
+        "cw_1h": 0
+      }
+    }
+  ],
+  "total_cost": 128.7,
+  "sessions_now": [
+    {
+      "host": "desktop-a",
+      "id": "00000000-0000-4000-8000-000000000101",
+      "project": "model-router",
+      "models": [
+        "claude-opus-5-5",
+        "claude-haiku-5-5"
+      ],
+      "cost": 4.85,
+      "helper_share": 0.22,
+      "last": 1797274860
+    },
+    {
+      "host": "laptop-b",
+      "id": "00000000-0000-4000-8000-000000000102",
+      "project": "web-client",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "cost": 2.15,
+      "helper_share": 0.0,
+      "last": 1797274620
+    },
+    {
+      "host": "desktop-a",
+      "id": "00000000-0000-4000-8000-000000000103",
+      "project": "docs-site",
+      "models": [
+        "claude-haiku-5-5"
+      ],
+      "cost": 0.64,
+      "helper_share": 0.15,
+      "last": 1797274200
+    }
+  ],
+  "hosts": [
+    {
+      "name": "desktop-a",
+      "last_seen": 1797274890,
+      "age_s": 90,
+      "meter_age_s": 180,
+      "prices_version": "2026-11-03",
+      "stats": {
+        "files_read": 4,
+        "bytes_read": 184320,
+        "lines_bad": 0,
+        "lines_skipped_no_key": 0,
+        "run_ms": 290
+      }
+    },
+    {
+      "name": "laptop-b",
+      "last_seen": 1797274770,
+      "age_s": 210,
+      "meter_age_s": 420,
+      "prices_version": "2026-11-03",
+      "stats": {
+        "files_read": 2,
+        "bytes_read": 61440,
+        "lines_bad": 0,
+        "lines_skipped_no_key": 0,
+        "run_ms": 145
+      }
+    }
+  ],
+  "warnings": [],
+  "accounts": [
+    {
+      "id": "gemini-a",
+      "label": "Gemini A",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "ok",
+      "status_label": "OK",
+      "until": null,
+      "read_at": 1797274740,
+      "age_s": 240,
+      "stale": false,
+      "checked_at": 1797274740,
+      "error": null,
+      "blocked": false,
+      "limits": [
+        {
+          "window_minutes": 300,
+          "used_pct": 42.0,
+          "resets_at": 1797283980,
+          "reset_passed": false,
+          "level": "ok"
+        },
+        {
+          "window_minutes": 10080,
+          "used_pct": 18.0,
+          "resets_at": 1797674980,
+          "reset_passed": false,
+          "level": "ok"
+        }
+      ],
+      "activity": null
+    },
+    {
+      "id": "gemini-b",
+      "label": "Gemini B",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "warn",
+      "status_label": "GETTING FULL",
+      "until": null,
+      "read_at": 1797274740,
+      "age_s": 240,
+      "stale": false,
+      "checked_at": 1797274740,
+      "error": null,
+      "blocked": false,
+      "limits": [
+        {
+          "window_minutes": 300,
+          "used_pct": 75.0,
+          "resets_at": 1797283980,
+          "reset_passed": false,
+          "level": "warn"
+        },
+        {
+          "window_minutes": 10080,
+          "used_pct": 30.0,
+          "resets_at": 1797674980,
+          "reset_passed": false,
+          "level": "ok"
+        }
+      ],
+      "activity": null
+    },
+    {
+      "id": "gemini-c",
+      "label": "Gemini C",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "high",
+      "status_label": "NEARLY OUT",
+      "until": null,
+      "read_at": 1797274740,
+      "age_s": 240,
+      "stale": false,
+      "checked_at": 1797274740,
+      "error": null,
+      "blocked": false,
+      "limits": [
+        {
+          "window_minutes": 300,
+          "used_pct": 94.0,
+          "resets_at": 1797283980,
+          "reset_passed": false,
+          "level": "high"
+        },
+        {
+          "window_minutes": 10080,
+          "used_pct": 40.0,
+          "resets_at": 1797674980,
+          "reset_passed": false,
+          "level": "ok"
+        }
+      ],
+      "activity": null
+    },
+    {
+      "id": "codex-a",
+      "label": "Codex A",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "out",
+      "status_label": "OUT",
+      "until": 1797447780,
+      "read_at": 1797274740,
+      "age_s": 240,
+      "stale": false,
+      "checked_at": 1797274740,
+      "error": null,
+      "blocked": false,
+      "limits": [
+        {
+          "window_minutes": 300,
+          "used_pct": 60.0,
+          "resets_at": 1797283980,
+          "reset_passed": false,
+          "level": "ok"
+        },
+        {
+          "window_minutes": 10080,
+          "used_pct": 100.0,
+          "resets_at": 1797447780,
+          "reset_passed": false,
+          "level": "out"
+        }
+      ],
+      "activity": null
+    },
+    {
+      "id": "codex-b",
+      "label": "Codex B",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "out",
+      "status_label": "OUT",
+      "until": null,
+      "read_at": 1797274740,
+      "age_s": 240,
+      "stale": false,
+      "checked_at": 1797274740,
+      "error": null,
+      "blocked": true,
+      "limits": [
+        {
+          "window_minutes": 300,
+          "used_pct": 12.0,
+          "resets_at": 1797283980,
+          "reset_passed": false,
+          "level": "ok"
+        },
+        {
+          "window_minutes": 10080,
+          "used_pct": 20.0,
+          "resets_at": 1797674980,
+          "reset_passed": false,
+          "level": "ok"
+        }
+      ],
+      "activity": null
+    },
+    {
+      "id": "gemini-d",
+      "label": "Gemini D",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "ok",
+      "status_label": "OK",
+      "until": null,
+      "read_at": 1797184980,
+      "age_s": 90000,
+      "stale": true,
+      "checked_at": 1797274380,
+      "error": "signed-out",
+      "blocked": false,
+      "limits": [
+        {
+          "window_minutes": 300,
+          "used_pct": 33.0,
+          "resets_at": 1797283980,
+          "reset_passed": false,
+          "level": "ok"
+        },
+        {
+          "window_minutes": 10080,
+          "used_pct": 55.0,
+          "resets_at": 1797674980,
+          "reset_passed": false,
+          "level": "ok"
+        }
+      ],
+      "activity": null
+    },
+    {
+      "id": "gemini-e",
+      "label": "Gemini E",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "ok",
+      "status_label": "OK",
+      "until": null,
+      "read_at": 1797271980,
+      "age_s": 3000,
+      "stale": true,
+      "checked_at": 1797271980,
+      "error": null,
+      "blocked": false,
+      "limits": [
+        {
+          "window_minutes": 300,
+          "used_pct": 22.0,
+          "resets_at": 1797283980,
+          "reset_passed": false,
+          "level": "ok"
+        },
+        {
+          "window_minutes": 10080,
+          "used_pct": 11.0,
+          "resets_at": 1797674980,
+          "reset_passed": false,
+          "level": "ok"
+        }
+      ],
+      "activity": null
+    },
+    {
+      "id": "codex-c",
+      "label": "Codex C",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "ok",
+      "status_label": "OK",
+      "until": null,
+      "read_at": 1797267780,
+      "age_s": 7200,
+      "stale": true,
+      "checked_at": 1797267780,
+      "error": null,
+      "blocked": false,
+      "limits": [
+        {
+          "window_minutes": 300,
+          "used_pct": null,
+          "resets_at": 1797273980,
+          "reset_passed": true,
+          "level": "unknown"
+        },
+        {
+          "window_minutes": 10080,
+          "used_pct": 44.0,
+          "resets_at": 1797674980,
+          "reset_passed": false,
+          "level": "ok"
+        }
+      ],
+      "activity": null
+    },
+    {
+      "id": "gemini-f",
+      "label": "Gemini F",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "unknown",
+      "status_label": "NO READING",
+      "until": null,
+      "read_at": null,
+      "age_s": null,
+      "stale": false,
+      "checked_at": null,
+      "error": null,
+      "blocked": null,
+      "limits": [],
+      "activity": null
+    },
+    {
+      "id": "config-error",
+      "label": "Accounts config error",
+      "kind": "meter",
+      "host": "desktop-a",
+      "status": "unknown",
+      "status_label": "NO READING",
+      "until": null,
+      "read_at": null,
+      "age_s": null,
+      "stale": false,
+      "checked_at": null,
+      "error": "config",
+      "blocked": null,
+      "limits": [],
+      "activity": null
+    },
+    {
+      "id": "grok",
+      "label": "Grok",
+      "kind": "activity",
+      "host": "desktop-a",
+      "status": "activity",
+      "status_label": "NO METER",
+      "until": null,
+      "read_at": 1797274860,
+      "age_s": 120,
+      "stale": false,
+      "checked_at": 1797274860,
+      "error": null,
+      "blocked": null,
+      "limits": [],
+      "activity": {
+        "day_start": 1797213780,
+        "calls": 5,
+        "failed": 1,
+        "last_ok": 1797271380,
+        "last_failed": 1797267780,
+        "cooldown_until": null
+      }
+    },
+    {
+      "id": "grok-b",
+      "label": "Grok B",
+      "kind": "activity",
+      "host": "desktop-a",
+      "status": "cooling",
+      "status_label": "COOLING OFF",
+      "until": 1797278580,
+      "read_at": 1797274860,
+      "age_s": 120,
+      "stale": false,
+      "checked_at": 1797274860,
+      "error": null,
+      "blocked": null,
+      "limits": [],
+      "activity": {
+        "day_start": 1797213780,
+        "calls": 2,
+        "failed": 0,
+        "last_ok": 1797273180,
+        "last_failed": null,
+        "cooldown_until": 1797278580
+      }
+    }
+  ]
+}

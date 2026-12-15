@@ -20,6 +20,12 @@ PRICES = {
 TOKENS = ('in', 'out', 'cache_read', 'cw_5m', 'cw_1h')
 ZONE_LABELS = {'ok': 'OK', 'cheaper': 'SWITCH TO CHEAPER MODELS',
                'no-helpers': 'NO NEW HELPERS', 'stop': 'HARD STOP', 'unknown': 'NO READING'}
+ACCOUNT_LABELS = {'ok': 'OK', 'warn': 'GETTING FULL', 'high': 'NEARLY OUT', 'out': 'OUT',
+                  'unknown': 'NO READING', 'cooling': 'COOLING OFF', 'activity': 'NO METER'}
+ACCOUNT_STALE_S = 2700
+ACCOUNT_ERRORS = ('cli-missing', 'timeout', 'unreachable', 'signed-out', 'bad-output', 'failed',
+                  'log-missing', 'config')
+ACCOUNT_ID = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 
 
 @dataclass(frozen=True)
@@ -139,6 +145,69 @@ def projection(pct, meter_ts, resets_at, now, thresholds=(70, 90, 93)):
     return p
 
 
+def validate_account(entry, now):
+    """Reject an account entry that breaks any rule in the accounts plan (4.4)."""
+    def obj(v, keys):
+        if not isinstance(v, dict) or set(v) != set(keys.split()):
+            raise ValueError('invalid object keys')
+    def num(v, low=0, high=1e12):
+        if type(v) not in (int, float) or not math.isfinite(v) or not low <= v <= high:
+            raise ValueError('invalid number')
+    def integer(v, high=10**12):
+        if type(v) is not int or not 0 <= v < high:
+            raise ValueError('invalid count')
+    def boolean(v):
+        if type(v) is not bool:
+            raise ValueError('invalid boolean')
+    def string(v, limit=256):
+        if not isinstance(v, str) or not 1 <= len(v) <= limit or not v.isprintable():
+            raise ValueError('invalid string')
+    def optional_time(v, back, ahead):
+        if v is not None:
+            num(v, now - back, now + ahead)
+    obj(entry, 'id label kind checked_at read_at error blocked limits activity')
+    if not isinstance(entry['id'], str) or not ACCOUNT_ID.fullmatch(entry['id']):
+        raise ValueError('invalid account id')
+    string(entry['label'], 40)
+    if entry['kind'] not in ('meter', 'activity'):
+        raise ValueError('invalid account kind')
+    optional_time(entry['checked_at'], 9 * 86400, 300)
+    optional_time(entry['read_at'], 9 * 86400, 300)
+    if entry['error'] is not None and entry['error'] not in ACCOUNT_ERRORS:
+        raise ValueError('invalid account error')
+    if entry['blocked'] is not None:
+        boolean(entry['blocked'])
+    if not isinstance(entry['limits'], list) or len(entry['limits']) > 4:
+        raise ValueError('too many limits')
+    windows = set()
+    for limit in entry['limits']:
+        obj(limit, 'window_minutes used_pct resets_at')
+        minutes = limit['window_minutes']
+        if type(minutes) is not int or not 1 <= minutes <= 527040 or minutes in windows:
+            raise ValueError('invalid window')
+        windows.add(minutes)
+        num(limit['used_pct'], 0, 100)
+        optional_time(limit['resets_at'], 9 * 86400, 366 * 86400)
+    if entry['kind'] == 'meter':
+        if entry['activity'] is not None:
+            raise ValueError('meter account has activity')
+    else:
+        if entry['limits'] or entry['blocked'] is not None:
+            raise ValueError('activity account has limits')
+        activity = entry['activity']
+        if activity is not None:
+            obj(activity, 'day_start calls failed last_ok last_failed cooldown_until')
+            num(activity['day_start'], now - 2 * 86400, now + 300)
+            integer(activity['calls'], 1000000)
+            integer(activity['failed'], 1000000)
+            if activity['failed'] > activity['calls']:
+                raise ValueError('failed exceeds calls')
+            optional_time(activity['last_ok'], 9 * 86400, 300)
+            optional_time(activity['last_failed'], 9 * 86400, 300)
+            optional_time(activity['cooldown_until'], 300, 366 * 86400)
+    return entry
+
+
 def validate_snapshot(p, now):
     """Reject unknown keys and invalid types; raise ValueError on invalid payloads.
 
@@ -165,9 +234,12 @@ def validate_snapshot(p, now):
     def model(v):
         if not isinstance(v, str) or not re.fullmatch(r'[a-z0-9._:/<>\[\]-]{1,64}', v):
             raise ValueError('invalid model')
-    obj(p, 'schema host prices_version sent_at window meter by_model sessions_now stats')
-    if type(p['schema']) is not int or p['schema'] != 1:
+    base = 'schema host prices_version sent_at window meter by_model sessions_now stats'
+    if not isinstance(p, dict) or p.get('schema') not in (1, 2):
         raise ValueError('invalid schema version')
+    if type(p.get('schema')) is not int:
+        raise ValueError('invalid schema version')
+    obj(p, base if p['schema'] == 1 else base + ' accounts')
     string(p['host']); string(p['prices_version'], 64); timestamp(p['sent_at'])
     w = p['window']; obj(w, 'start end guessed')
     num(w['start'], now-9*86400, now+3600); timestamp(w['end'], True); boolean(w['guessed'])
@@ -203,4 +275,89 @@ def validate_snapshot(p, now):
     obj(p['stats'], 'files_read bytes_read lines_bad lines_skipped_no_key run_ms')
     for value in p['stats'].values():
         integer(value)
+    if p['schema'] == 2:
+        accounts = p['accounts']
+        if not isinstance(accounts, list) or len(accounts) > 20:
+            raise ValueError('too many accounts')
+        ids = [entry['id'] for entry in accounts if isinstance(entry, dict)]
+        if len(ids) != len(set(ids)):
+            raise ValueError('duplicate account id')
+        for entry in accounts:
+            validate_account(entry, now)
     return p
+
+
+def _account_level(used):
+    if used >= 100:
+        return 'out'
+    if used >= 90:
+        return 'high'
+    if used >= 70:
+        return 'warn'
+    return 'ok'
+
+
+def _reset_passed(limit, read_at, now):
+    resets = limit['resets_at']
+    if resets is not None:
+        return now >= resets
+    return read_at is not None and now >= read_at + limit['window_minutes'] * 60
+
+
+def accounts_summary(entries, now):
+    """Merge account entries from every host into the list the page draws.
+
+    `entries` are `(host, entry)` pairs. The same id from two hosts keeps the
+    pair with the strongest reading; the list order follows the hosts' names and
+    each host's payload order, fixed by the first time an id appears.
+    """
+    best = {}
+    order = []
+    for host, entry in sorted(entries, key=lambda pair: pair[0]):
+        name = entry['id']
+        if name not in best:
+            order.append(name)
+        rank = (entry['read_at'] is not None, entry['read_at'] or 0, entry['checked_at'] or 0, host)
+        if name not in best or rank > best[name][0]:
+            best[name] = (rank, host, entry)
+    return [_account_card(host, entry, now) for name in order for _, host, entry in (best[name],)]
+
+
+def _account_card(host, entry, now):
+    read_at = entry['read_at']
+    age = max(0, now - read_at) if read_at is not None else None
+    limits = []
+    for limit in entry['limits']:
+        passed = _reset_passed(limit, read_at, now)
+        level = 'unknown' if passed else _account_level(limit['used_pct'])
+        limits.append({'window_minutes': limit['window_minutes'],
+                       'used_pct': None if passed else limit['used_pct'],
+                       'resets_at': limit['resets_at'], 'reset_passed': passed, 'level': level})
+    active = [item for item in limits if not item['reset_passed']]
+    if entry['kind'] == 'activity':
+        activity = entry['activity']
+        cooldown = activity['cooldown_until'] if activity else None
+        if entry['error'] or activity is None:
+            status, until = 'unknown', None
+        elif cooldown is not None and cooldown > now:
+            status, until = 'cooling', cooldown
+        else:
+            status, until = 'activity', None
+    elif read_at is None or not limits:
+        status, until = 'unknown', None
+    elif any(item['level'] == 'out' for item in active):
+        times = [item['resets_at'] for item in active if item['level'] == 'out' and item['resets_at'] is not None]
+        status, until = 'out', max(times) if times else None
+    elif entry['blocked'] is True and not any(item['reset_passed'] for item in limits):
+        status, until = 'out', None
+    elif active:
+        status = max(active, key=lambda item: ('ok', 'warn', 'high').index(item['level']))['level']
+        until = None
+    else:
+        status, until = 'unknown', None
+    return {'id': entry['id'], 'label': entry['label'], 'kind': entry['kind'], 'host': host,
+            'status': status, 'status_label': ACCOUNT_LABELS[status], 'until': until,
+            'read_at': read_at, 'age_s': age,
+            'stale': bool(age is not None and age > ACCOUNT_STALE_S),
+            'checked_at': entry['checked_at'], 'error': entry['error'], 'blocked': entry['blocked'],
+            'limits': limits, 'activity': entry['activity']}

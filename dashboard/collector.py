@@ -15,8 +15,10 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 try:
+    from . import accounts as accounts_module
     from . import usage_core as core
 except ImportError:
+    import accounts as accounts_module
     import usage_core as core
 
 
@@ -74,6 +76,7 @@ def connect(path):
     db.executescript('''
       CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, inode INTEGER, offset INTEGER);
       CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value REAL);
+      CREATE TABLE IF NOT EXISTS account_cache(id TEXT PRIMARY KEY, entry_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages(
         key TEXT PRIMARY KEY NOT NULL, ts REAL, session_id TEXT, project TEXT, model TEXT, speed TEXT,
         "in" INTEGER, out INTEGER, cache_read INTEGER, cw_5m INTEGER, cw_1h INTEGER, is_helper INTEGER);
@@ -91,6 +94,82 @@ UPSERT = '''INSERT INTO messages VALUES (:key,:ts,:session_id,:project,:model,:s
 
 def _model_row(model):
     return dict(model=model, calls=0, fast_calls=0, **{k: 0 for k in core.TOKENS}, cost=0., price_guessed=False)
+
+
+def _fallback_account(entry):
+    """The entry sent when an account's real one cannot be built or does not validate."""
+    return {'id': entry['id'], 'label': entry['label'],
+            'kind': 'activity' if entry['kind'] == 'activity' else 'meter',
+            'checked_at': None, 'read_at': None, 'error': 'failed', 'blocked': None,
+            'limits': [], 'activity': None}
+
+
+def _account_entry(entry, cached, now):
+    """The payload entry for one configured account: config first, then the reading.
+
+    Whatever the cache or a reader hands back, the result passes the server's
+    own check; anything else becomes the fallback entry, so one bad row can
+    never get the whole snapshot refused.
+    """
+    try:
+        if entry['kind'] == 'activity':
+            result = accounts_module.read_activity(entry['log'], entry['provider'],
+                                                    entry.get('cooldown_file'), now)
+            body = {'checked_at': now, 'read_at': now, 'error': result.error, 'blocked': None,
+                    'limits': [], 'activity': result.reading.get('activity')}
+        else:
+            body = dict(cached) if isinstance(cached, dict) else {}
+            for key, value in (('checked_at', None), ('read_at', None), ('error', None),
+                               ('blocked', None), ('limits', [])):
+                body.setdefault(key, value)
+            body['activity'] = None
+        body.update(id=entry['id'], label=entry['label'],
+                    kind='activity' if entry['kind'] == 'activity' else 'meter')
+        return core.validate_account(_prepare_account(body, now), now)
+    except Exception as error:
+        print('account ' + entry['id'] + ': entry replaced (' + type(error).__name__ + ')', file=sys.stderr)
+        return _fallback_account(entry)
+
+
+def _prepare_account(entry, now):
+    """Drop a reading and times the server would refuse for their age."""
+    def usable(value):
+        return type(value) in (int, float) and now - 8 * 86400 <= value <= now + 300
+    if not usable(entry['read_at']):
+        entry.update(read_at=None, limits=[], blocked=None)
+    if not usable(entry['checked_at']):
+        entry['checked_at'] = None
+    for limit in entry['limits']:
+        if type(limit['resets_at']) in (int, float) and limit['resets_at'] < now - 8 * 86400:
+            limit['resets_at'] = None
+    return entry
+
+
+def _load_cache(db, ids):
+    rows = db.execute('SELECT id, entry_json FROM account_cache')
+    cache = {}
+    for row in rows:
+        if row['id'] in ids:
+            try:
+                cache[row['id']] = json.loads(row['entry_json'])
+            except ValueError:
+                cache[row['id']] = {}
+    return cache
+
+
+def _accounts_payload(db, config, now):
+    """The snapshot's `accounts` list. A failure in here must not cost the Claude numbers."""
+    try:
+        reason = accounts_module.check_accounts_config(config)
+        if reason is not None:
+            print('accounts config error: ' + reason, file=sys.stderr)
+            return [accounts_module.config_error_entry()]
+        accounts = accounts_module.prepare_accounts(config)
+        cache = _load_cache(db, {entry['id'] for entry in accounts if entry['kind'] != 'activity'})
+        return [_account_entry(entry, cache.get(entry['id']), now) for entry in accounts]
+    except Exception as error:
+        print('other accounts unavailable: ' + type(error).__name__, file=sys.stderr)
+        return []
 
 
 def _snapshot(db, config, now, start, end, guessed, meter, stats):
@@ -126,7 +205,8 @@ def _snapshot(db, config, now, start, end, guessed, meter, stats):
     for s in top:
         s['id'] = ''.join(ch for ch in s['id'] if ch.isprintable())[:256] or 'unknown'
         s.update(models=sorted(s['models']), cost=round(s['cost'], 2), helper_cost=round(s['helper_cost'], 2))
-    return dict(schema=1, host=config['host'], prices_version=core.PRICES_VERSION, sent_at=now,
+    return dict(schema=2, host=config['host'], prices_version=core.PRICES_VERSION, sent_at=now,
+                accounts=_accounts_payload(db, config, now),
                 window=dict(start=start, end=end, guessed=guessed), meter=meter,
                 by_model=rows, sessions_now=top, stats=stats)
 
@@ -209,6 +289,59 @@ def collect(config, state_dir, now=None):
         db.close()
 
 
+def _carried(previous):
+    """The last good reading to keep through a failed read; nothing when it is unusable."""
+    try:
+        kept = {'read_at': previous['read_at'], 'blocked': previous['blocked'],
+                'limits': previous['limits']}
+        json.dumps(kept, allow_nan=False)
+        return kept
+    except (KeyError, TypeError, ValueError):
+        return {'read_at': None, 'blocked': None, 'limits': []}
+
+
+def refresh_accounts(config, state_dir, now=None, force=False):
+    """Read the accounts that are due and store the result. Never changes the exit code.
+
+    `force` reads every metered account whatever its age: a hand run has to show
+    what the programs answer now, not what the cache remembers.
+    """
+    try:
+        now = time.time() if now is None else now
+        accounts = [entry for entry in accounts_module.prepare_accounts(config)
+                    if entry['kind'] != 'activity']
+        interval = config.get('accounts_interval_s', 600)
+        db = connect(Path(state_dir) / 'collector.db')
+        try:
+            ids = [entry['id'] for entry in accounts]
+            cache = _load_cache(db, set(ids))
+            due = []
+            for entry in accounts:
+                checked = accounts_module.last_checked(cache.get(entry['id']), now)
+                if force or checked is None or now - checked >= interval:
+                    due.append(entry)
+            results = accounts_module.refresh_accounts(due, cache, now)
+            with db:
+                for name, result in results.items():
+                    at = now if result.at is None else result.at
+                    if result.error is None:
+                        stored = {'read_at': at, 'checked_at': at, 'error': None,
+                                  'blocked': result.reading.get('blocked'),
+                                  'limits': result.reading.get('limits') or []}
+                    else:
+                        stored = dict(_carried(cache.get(name)), checked_at=at, error=result.error)
+                    db.execute('INSERT OR REPLACE INTO account_cache VALUES (?,?)',
+                               (name, json.dumps(stored, allow_nan=False)))
+                if ids:
+                    db.execute('DELETE FROM account_cache WHERE id NOT IN (%s)' % ','.join('?' * len(ids)), ids)
+                else:
+                    db.execute('DELETE FROM account_cache')
+        finally:
+            db.close()
+    except Exception as error:
+        print('accounts refresh failed: ' + str(error), file=sys.stderr)
+
+
 def post_snapshot(url, token, payload):
     request = Request(validate_url(url)+'/api/ingest', data=json.dumps(payload, allow_nan=False).encode(),
                       headers={'Authorization': 'Bearer '+token, 'Content-Type': 'application/json'})
@@ -248,6 +381,7 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         token = read_token(config['token_file'])
+        broken = accounts_module.check_accounts_config(config)
         if args.dry_run:
             with tempfile.TemporaryDirectory(prefix='usage-dashboard-') as directory:
                 source = args.state_dir/'collector.db'
@@ -258,16 +392,21 @@ def main(argv=None):
                         src.backup(dst)
                     finally:
                         dst.close(); src.close()
+                if broken is None:
+                    refresh_accounts(config, directory, force=True)
                 payload = collect(config, directory)
                 print(json.dumps(payload, allow_nan=False))
-            return 0
+            return 1 if broken is not None else 0
         args.state_dir.mkdir(parents=True, exist_ok=True)
         with (args.state_dir/'collector.lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return 0
-            return post_snapshot(config['server_url'], token, collect(config, args.state_dir))
+            code = post_snapshot(config['server_url'], token, collect(config, args.state_dir))
+            if broken is None:
+                refresh_accounts(config, args.state_dir)
+            return code
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as e:
         print('collector local error: '+str(e), file=sys.stderr)
         return 1

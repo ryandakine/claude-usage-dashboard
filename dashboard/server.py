@@ -135,9 +135,17 @@ class Store:
         total = round(sum(r['cost'] for r in models.values()),2)
         for r in models.values():
             r['cost'] = round(r['cost'],2); r['share'] = r['cost']/total if total else 0.
+        try:
+            pairs = [(p['host'], entry) for _, p in snapshots if p.get('schema') == 2
+                     for entry in p.get('accounts') or []]
+            accounts = core.accounts_summary(pairs, now)
+        except Exception:
+            accounts = []
+            warnings.append('other accounts unavailable')
         return dict(generated_at=now,thresholds=thresholds,weekly=weekly,five_hour=five,
             by_model=sorted(models.values(),key=lambda r:(-r['cost'],r['model'])),total_cost=total,
-            sessions_now=sorted(sessions,key=lambda r:(-r['cost'],r['host'],r['id']))[:10],hosts=hosts,warnings=warnings)
+            sessions_now=sorted(sessions,key=lambda r:(-r['cost'],r['host'],r['id']))[:10],hosts=hosts,
+            warnings=warnings,accounts=accounts)
 
 
 class Handler(BaseHTTPRequestHandler):

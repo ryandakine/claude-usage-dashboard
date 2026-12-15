@@ -114,6 +114,59 @@ server unavailable. An expired reading says `WK reset`; no reading says `WK --`.
 The projected landing is hidden until the meter reading is at least 24 hours
 into its week. Percentages always describe the shared account, not one machine.
 
+## Other accounts
+
+The same page can show Gemini and Codex subscriptions, read by running each
+vendor's own command-line tool, plus an activity card for a service that has no
+usage meter. Nothing here changes the Claude numbers, and a mistake in this part
+of the config does not stop them: it shows one "Accounts config error" card
+instead. Add the accounts by hand to the collector config after installing:
+
+```json
+{
+  "accounts_interval_s": 600,
+  "accounts": [
+    {"id": "gemini-a", "label": "Gemini A", "kind": "gemini", "command": "/usr/bin/agy"},
+    {"id": "gemini-b", "label": "Gemini B", "kind": "gemini", "command": "agy", "ssh_host": "laptop"},
+    {"id": "codex-a", "label": "Codex A", "kind": "codex", "command": "/opt/node/bin/codex", "home": "~/.codex"},
+    {"id": "grok", "label": "Grok", "kind": "activity", "log": "~/.local/state/runner/log.jsonl",
+     "provider": "grok", "cooldown_file": "~/.local/state/runner/cooldown-grok"}
+  ]
+}
+```
+
+`command` should point at the real launcher, not a wrapper whose interpreter
+lives somewhere else, because the collector only adds the launcher's own folder
+to the program's search path. Paths are expanded from `~` except where a command
+is sent to another machine. After every edit, check it:
+
+```bash
+python3 dashboard/collector.py --dry-run
+```
+
+A valid config prints the snapshot and exits 0. An invalid one prints the reason
+and exits 1, and the Claude data is still collected either way. `--dry-run`
+reads every account each time it is run, so it shows what the programs answer
+now. On the timer each account is read at most once per `accounts_interval_s`
+seconds (default 600, from 120 to 86400), including accounts whose last read
+failed. A Codex account is read through `codex app-server --stdio`, a Gemini
+account through its `/quota` command; neither uses any model allowance.
+
+An activity account reads a JSON Lines run log. Each line has `ts` (local time
+with a numeric offset, such as `2026-12-14T16:37:20-0700`), `provider` and `ok`;
+other keys are ignored. The optional cooling-off file holds `{"until": N}` with
+`N` in epoch seconds, and is simply absent when the service is not cooling off.
+
+When a card cannot be read it says why, in words: `cli-missing` "program not
+found", `timeout` "no answer", `unreachable` "host unreachable", `signed-out`
+"signed out", `bad-output` "unexpected answer", `failed` "could not read",
+`log-missing` "run log not found", `config` "accounts config is invalid; run the
+collector with --dry-run".
+
+Upgrade the server before the collectors. A server accepts both the previous
+snapshot format and this one, so an old collector keeps reporting; a new
+collector sending to an old server is rejected.
+
 ## Meter-file contract
 
 The status-line writer supplies an object with `ts` (epoch seconds), `seven_day`
