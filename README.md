@@ -15,7 +15,7 @@ Android Home screen widget.
 | Collector | `dashboard/collector.py` | Runs on each machine with Claude Code. Reads the weekly meter that your status line writes and token counts from local transcripts, and sends a snapshot every two minutes. No transcript text leaves the machine. |
 | Server and page | `dashboard/server.py`, `dashboard/static/` | Merges snapshots and serves the page on loopback, published to your tailnet with Tailscale Serve. Weekly percent, pace and projected landing, cost by model, sessions in the last hour, hosts. |
 | Other accounts | `dashboard/accounts.py` | Optional cards for Gemini and Codex subscriptions, read with each vendor's own command-line tool. |
-| Readout | `dashboard/readout.py`, `dashboard/cinnamon/` | One-line status for a Cinnamon panel, Waybar or a terminal. |
+| Readout | `dashboard/readout.py`, `dashboard/cinnamon/` | One-line status for a Cinnamon panel, Waybar or a terminal. Clicking the Cinnamon applet opens a card with the same numbers as the phone widget. |
 | Phone widget | `phone-widget/` | Android Home screen widget for the Claude app, plus the setup for reaching the dashboard from a phone. |
 
 Costs are shown at API prices as a stand-in for how fast the plan drains. They

@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime
 import json
+import math
 from pathlib import Path
 import sys
 import time
@@ -31,10 +32,79 @@ def local_weekly(config, now):
         source_host='local meter',projection=p,resets_at=meter['resets_at'] if meter else None)
 
 
+def when(ts):
+    try:
+        return datetime.fromtimestamp(float(ts)).astimezone().strftime('%a %-I:%M %p')
+    except (OverflowError, OSError, ValueError, TypeError):
+        return '?'
+
+
+def account_rows(accounts):
+    rows = []
+    for a in accounts if isinstance(accounts, list) else []:
+        try:
+            label = str(a['label'])[:40]
+            if a.get('kind') != 'meter':
+                act = a.get('activity') or {}
+                rows.append(dict(label=label, pct=None, level='none',
+                                 value=str(a.get('status_label') or '')[:20],
+                                 note=f"{int(act.get('calls', 0))} calls today"))
+                continue
+            limits = a.get('limits') or []
+            wk = next((x for x in limits if x.get('window_minutes') == 10080), None)
+            out = a.get('status') == 'out'
+            pct = float(wk['used_pct']) if wk and wk.get('used_pct') is not None else None
+            if pct is not None and not (math.isfinite(pct) and 0 <= pct <= 100):
+                pct = None
+            if out and a.get('until'):
+                note = 'out until ' + when(a['until'])
+            elif wk and wk.get('resets_at'):
+                note = 'week resets ' + when(wk['resets_at'])
+            else:
+                note = str(a.get('status_label') or '')[:30]
+            if a.get('stale'):
+                note += ' (old reading)'
+            level = 'out' if out else ('high' if a.get('status') == 'high' else 'ok')
+            value = 'OUT' if out else ('?' if pct is None else f'{pct:.0f}%')
+            rows.append(dict(label=label, pct=100.0 if out else pct, level=level, value=value, note=note))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return rows
+
+
+def card(w, accounts, offline, thresholds):
+    stop = thresholds[-1]
+    pct = w['pct']; p = w['projection']
+    if w['expired']:
+        pace = 'Reset passed, waiting for a new reading'
+    elif pct is None:
+        pace = 'No reading yet'
+    elif p.get('stop_now'):
+        pace = f'Past the {stop}% stop line'
+    elif not p.get('available') or p.get('landing_pct') is None:
+        pace = 'No pace yet'
+    elif p['landing_pct'] >= stop and p.get('stop_at'):
+        pace = f"Over pace: hits {stop}% {when(p['stop_at'])}"
+    else:
+        pace = f"On pace: lands {p['landing_pct']:.0f}% at reset"
+    detail = []
+    if p.get('available') and p.get('pace_per_hour') is not None:
+        detail.append(f"+{p['pace_per_hour']:.2f}%/h, lands {p['landing_pct']:.0f}%")
+    if w.get('resets_at'):
+        detail.append('resets ' + when(w['resets_at']))
+    if w['age_s'] is not None and (w['stale'] or offline):
+        detail.append(f"reading {int(w['age_s']//60)} min old")
+    if offline:
+        detail.append('server unreachable')
+    return dict(pct=pct, zone=w['zone'], zone_label=w['zone_label'], stop=stop, pace=pace,
+                detail=' · '.join(detail), accounts=account_rows(accounts))
+
+
 def readout(config, format='text', now=None):
     now = time.time() if now is None else now
     url = validate_url(config['server_url'])
     offline = False
+    accounts = []
     try:
         with urlopen(Request(url+'/api/summary'),timeout=3) as response:
             data = response.read(1024*1024+1)
@@ -52,6 +122,7 @@ def readout(config, format='text', now=None):
                 raise ValueError('incomplete summary')
         if not isinstance(w['projection'],dict) or 'available' not in w['projection']:
             raise ValueError('invalid projection')
+        accounts = summary.get('accounts') or []
     except (OSError, ValueError, KeyError, TypeError):
         offline = True
         w = local_weekly(config,now)
@@ -89,7 +160,8 @@ def readout(config, format='text', now=None):
             details.append("won't reach the hard-stop line before reset")
     tooltip = '\n'.join(details)
     if format == 'cinnamon':
-        return dict(text=text,tooltip=tooltip,zone=w['zone'],stale=w['stale'],offline=offline,expired=w['expired'],url=url)
+        return dict(text=text,tooltip=tooltip,zone=w['zone'],stale=w['stale'],offline=offline,expired=w['expired'],url=url,
+                    card=card(w,accounts,offline,config.get('thresholds',[70,90,93])))
     if format == 'waybar':
         classes = ['zone-'+w['zone']]
         if w['stale']:
