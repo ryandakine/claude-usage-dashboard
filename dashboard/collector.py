@@ -308,8 +308,8 @@ def _with_peak(new, previous):
     peak = new['amount']
     if (isinstance(prev, dict) and prev.get('currency') == new['currency']
             and type(prev.get('amount')) in (int, float) and new['amount'] <= prev['amount']):
-        old = prev.get('peak', prev['amount'])
-        if type(old) in (int, float) and new['amount'] <= old <= 1e9:
+        old = prev.get('peak')
+        if type(old) in (int, float) and prev['amount'] <= old <= 1e9:
             peak = old
     return dict(new, peak=peak)
 

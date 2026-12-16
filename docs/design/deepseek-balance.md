@@ -52,9 +52,12 @@ The collector posts before it refreshes, so the first post after step 2 shows NO
 - The peak starts at the first reading after the percent shipped ($3.83 on 2026-12-16), not at the original top-up, which DeepSeek does not report.
 - The 20 s read timeout is per socket operation, not a wall-clock deadline: a reply that trickles in can hold one collector pass longer (code review 2).
 - Amounts with more than 10 decimal places are refused as `bad-output`; DeepSeek sends 2.
-- Half-cent amounts can round differently in the Cinnamon card (Python) and the page/widget (JavaScript).
+- Half-cent amounts can round differently in the Cinnamon card (Python) and the page/widget (JavaScript); so can a half-percent share (22.5% is "22%" on the card, "23%" on the page and widget).
+- The widget's bars keep a 3% minimum fill, so a fresh top-up at 0% shows a sliver (same as meters).
+- A balance account with no label would break the widget's narrow cells; every configured account has one.
 
 ## Change log
 
+- 2026-12-16: percent code review fixes: a cache from before peaks and a peak below its own amount now start over at the current amount, as the contract says; the widget's balance bar follows its own share even when the account is blocked, and shows no bar while the share is unknown.
 - 2026-12-16: percent of the last top-up added (Ryan: "convert the 3.83 into a percentage too").
 - 2026-12-16: first plan; amended the same day after the Codex plan review (key fd check, collector kind mapping and cache carry-over, widget slot, applet heading, more tests).

@@ -70,9 +70,9 @@ widget = {
     const compact = row1 && H < 190 || big && H < 360 && accts.length > 4 && cols === 2;
     // A balance with a known share reads like the other lanes: its bar and "23%" used, the money beside its name.
     const cellW = grid ? colW : W - 2 * E, short = n => cellW < 130 ? n.replace("Gemini", "Gem").replace("DeepSeek", "Deep") : n;
-    const cell = a => { const cash = a.money != null, share = a.out ? 1 : Math.min(1, Math.max(0, (a.pct || 0) / 100)), v = cash ? (a.pct == null ? a.money : Math.round(a.pct) + "%") : a.out ? "OUT" : a.pct == null ? "?" : Math.round(a.pct) + "%";
+    const cell = a => { const cash = a.money != null, share = a.out && !cash ? 1 : Math.min(1, Math.max(0, (a.pct || 0) / 100)), v = cash ? (a.pct == null ? a.money : Math.round(a.pct) + "%") : a.out ? "OUT" : a.pct == null ? "?" : Math.round(a.pct) + "%";
       const title = cash && a.pct != null ? short(a.name) + (compact ? "" : "  " + a.money) : a.name;
-      const num = say(v, rs, a.out ? FontWeight.Bold : SemiBold, ink, M, { fontFeatureSettings: "tnum" }), bar = m => cash && a.pct == null && !a.out ? Spacer(m.height(compact ? 4 : 6)) : Box(m.height(compact ? 4 : 6).clip(CircleShape).background(K.track), Box(M.fillMaxWidth(Math.max(0.03, share)).fillMaxHeight().background(K.accent, CircleShape)));
+      const num = say(v, rs, a.out ? FontWeight.Bold : SemiBold, ink, M, { fontFeatureSettings: "tnum" }), bar = m => cash && a.pct == null ? Spacer(m.height(compact ? 4 : 6)) : Box(m.height(compact ? 4 : 6).clip(CircleShape).background(K.track), Box(M.fillMaxWidth(Math.max(0.03, share)).fillMaxHeight().background(K.accent, CircleShape)));
       return Column(M.fillMaxWidth().semantics({ contentDescription: cash ? a.name + " balance " + a.spoken + (a.pct != null ? ", " + Math.round(a.pct) + " percent of the last top-up used" : "") : a.name + ", " + (a.out ? "out" : v + " of the week used") }), { verticalArrangement: gap(compact ? 2 : 4) },
         compact ? Row(M.fillMaxWidth(), { verticalAlignment: middle, horizontalArrangement: gap(8) }, say(short(title), rs, Medium, ink, M.weight(1)), num) : say(title, rs, Medium, ink),
         compact ? bar(M.fillMaxWidth()) : Row(M.fillMaxWidth(), { verticalAlignment: middle, horizontalArrangement: gap(8) }, bar(M.weight(1)), num)); };
