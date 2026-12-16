@@ -199,8 +199,11 @@ def validate_account(entry, now):
             raise ValueError('balance account has limits or activity')
         balance = entry['balance']
         if balance is not None:
-            obj(balance, 'amount currency')
+            obj(balance, 'amount currency peak' if isinstance(balance, dict) and 'peak' in balance
+                else 'amount currency')
             num(balance['amount'], 0, 1e9)
+            if 'peak' in balance:
+                num(balance['peak'], balance['amount'], 1e9)
             if not isinstance(balance['currency'], str) or not CURRENCY.fullmatch(balance['currency']):
                 raise ValueError('invalid currency')
     else:
@@ -385,5 +388,11 @@ def _account_card(host, entry, now):
             'checked_at': entry['checked_at'], 'error': entry['error'], 'blocked': entry['blocked'],
             'limits': limits, 'activity': entry['activity']}
     if entry['kind'] == 'balance':
-        card['balance'] = entry['balance']
+        balance = entry['balance']
+        if balance is not None:
+            # Share of the last top-up spent; unknown until a collector reports the peak.
+            peak = balance.get('peak')
+            used = round((peak - balance['amount']) / peak * 100, 1) if peak else None
+            balance = dict(balance, used_pct=used)
+        card['balance'] = balance
     return card

@@ -64,10 +64,32 @@ def test_balance_card_status(entry, status):
     card = c.accounts_summary([('rig', c.validate_account(entry, NOW))], NOW)[0]
     assert card['status'] == status
     assert card['status_label'] == c.ACCOUNT_LABELS[status]
-    assert card['balance'] == entry['balance']
+    expected = None if entry['balance'] is None else dict(entry['balance'], used_pct=None)
+    assert card['balance'] == expected  # no peak reported yet: the share is unknown, not 0
     assert card['limits'] == []
 
 
 def test_only_balance_cards_carry_balance_field():
     cards = c.accounts_summary([('rig', meter_entry()), ('rig', balance_entry())], NOW)
     assert 'balance' not in cards[0] and cards[1]['balance']['amount'] == 3.83
+
+
+def test_used_share_of_last_top_up():
+    # The percent is how much of the last top-up is spent: peak 5.00, left 3.83 -> 23.4% used.
+    entry = balance_entry(3.83)
+    entry['balance']['peak'] = 5.0
+    card = c.accounts_summary([('rig', c.validate_account(entry, NOW))], NOW)[0]
+    assert card['balance'] == {'amount': 3.83, 'currency': 'USD', 'peak': 5.0, 'used_pct': 23.4}
+    entry['balance']['peak'] = 3.83
+    assert c.accounts_summary([('rig', c.validate_account(entry, NOW))], NOW)[0]['balance']['used_pct'] == 0.0
+    entry = balance_entry(0)
+    entry['balance']['peak'] = 0
+    assert c.accounts_summary([('rig', c.validate_account(entry, NOW))], NOW)[0]['balance']['used_pct'] is None
+
+
+@pytest.mark.parametrize('peak', [3.0, -1, float('nan'), True, 2e9, '5'])
+def test_bad_peak_refused(peak):
+    entry = balance_entry(3.83)
+    entry['balance']['peak'] = peak     # a peak below the amount cannot be a high point
+    with pytest.raises(ValueError):
+        c.validate_account(entry, NOW)
