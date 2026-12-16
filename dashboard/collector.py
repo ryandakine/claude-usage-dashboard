@@ -96,12 +96,18 @@ def _model_row(model):
     return dict(model=model, calls=0, fast_calls=0, **{k: 0 for k in core.TOKENS}, cost=0., price_guessed=False)
 
 
+def _payload_kind(entry):
+    return {'activity': 'activity', 'deepseek': 'balance'}.get(entry['kind'], 'meter')
+
+
 def _fallback_account(entry):
     """The entry sent when an account's real one cannot be built or does not validate."""
-    return {'id': entry['id'], 'label': entry['label'],
-            'kind': 'activity' if entry['kind'] == 'activity' else 'meter',
-            'checked_at': None, 'read_at': None, 'error': 'failed', 'blocked': None,
-            'limits': [], 'activity': None}
+    fallback = {'id': entry['id'], 'label': entry['label'], 'kind': _payload_kind(entry),
+                'checked_at': None, 'read_at': None, 'error': 'failed', 'blocked': None,
+                'limits': [], 'activity': None}
+    if fallback['kind'] == 'balance':
+        fallback['balance'] = None
+    return fallback
 
 
 def _account_entry(entry, cached, now):
@@ -125,8 +131,11 @@ def _account_entry(entry, cached, now):
                                ('blocked', None), ('limits', [])):
                 body.setdefault(key, value)
             body['activity'] = None
-        body.update(id=entry['id'], label=entry['label'],
-                    kind='activity' if entry['kind'] == 'activity' else 'meter')
+            if _payload_kind(entry) == 'balance':
+                body.setdefault('balance', None)
+            else:
+                body.pop('balance', None)
+        body.update(id=entry['id'], label=entry['label'], kind=_payload_kind(entry))
         return core.validate_account(_prepare_account(body, now), now)
     except Exception as error:
         print('account ' + entry['id'] + ': entry replaced (' + type(error).__name__ + ')', file=sys.stderr)
@@ -139,6 +148,8 @@ def _prepare_account(entry, now):
         return type(value) in (int, float) and now - 8 * 86400 <= value <= now + 300
     if not usable(entry['read_at']):
         entry.update(read_at=None, limits=[], blocked=None)
+        if 'balance' in entry:
+            entry['balance'] = None
     if not usable(entry['checked_at']):
         entry['checked_at'] = None
     for limit in entry['limits']:
@@ -296,6 +307,8 @@ def _carried(previous):
     try:
         kept = {'read_at': previous['read_at'], 'blocked': previous['blocked'],
                 'limits': previous['limits']}
+        if 'balance' in previous:
+            kept['balance'] = previous['balance']
         json.dumps(kept, allow_nan=False)
         return kept
     except (KeyError, TypeError, ValueError):
@@ -332,6 +345,8 @@ def refresh_accounts(config, state_dir, now=None, force=False):
                         stored = {'read_at': at, 'checked_at': at, 'error': None,
                                   'blocked': result.reading.get('blocked'),
                                   'limits': result.reading.get('limits') or []}
+                        if 'balance' in result.reading:
+                            stored['balance'] = result.reading['balance']
                     else:
                         stored = dict(_carried(cache.get(name)), checked_at=at, error=result.error)
                     db.execute('INSERT OR REPLACE INTO account_cache VALUES (?,?)',

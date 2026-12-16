@@ -26,6 +26,8 @@ ACCOUNT_STALE_S = 2700
 ACCOUNT_ERRORS = ('cli-missing', 'timeout', 'unreachable', 'signed-out', 'bad-output', 'failed',
                   'log-missing', 'config')
 ACCOUNT_ID = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
+CURRENCY = re.compile(r'^[A-Z]{3}$')
+BALANCE_LOW_USD = 1.0
 
 
 @dataclass(frozen=True)
@@ -165,11 +167,12 @@ def validate_account(entry, now):
     def optional_time(v, back, ahead):
         if v is not None:
             num(v, now - back, now + ahead)
-    obj(entry, 'id label kind checked_at read_at error blocked limits activity')
+    base = 'id label kind checked_at read_at error blocked limits activity'
+    obj(entry, base + (' balance' if isinstance(entry, dict) and entry.get('kind') == 'balance' else ''))
     if not isinstance(entry['id'], str) or not ACCOUNT_ID.fullmatch(entry['id']):
         raise ValueError('invalid account id')
     string(entry['label'], 40)
-    if entry['kind'] not in ('meter', 'activity'):
+    if entry['kind'] not in ('meter', 'activity', 'balance'):
         raise ValueError('invalid account kind')
     optional_time(entry['checked_at'], 9 * 86400, 300)
     optional_time(entry['read_at'], 9 * 86400, 300)
@@ -191,6 +194,15 @@ def validate_account(entry, now):
     if entry['kind'] == 'meter':
         if entry['activity'] is not None:
             raise ValueError('meter account has activity')
+    elif entry['kind'] == 'balance':
+        if entry['limits'] or entry['activity'] is not None:
+            raise ValueError('balance account has limits or activity')
+        balance = entry['balance']
+        if balance is not None:
+            obj(balance, 'amount currency')
+            num(balance['amount'], 0, 1e9)
+            if not isinstance(balance['currency'], str) or not CURRENCY.fullmatch(balance['currency']):
+                raise ValueError('invalid currency')
     else:
         if entry['limits'] or entry['blocked'] is not None:
             raise ValueError('activity account has limits')
@@ -334,7 +346,18 @@ def _account_card(host, entry, now):
                        'used_pct': None if passed else limit['used_pct'],
                        'resets_at': limit['resets_at'], 'reset_passed': passed, 'level': level})
     active = [item for item in limits if not item['reset_passed']]
-    if entry['kind'] == 'activity':
+    if entry['kind'] == 'balance':
+        balance = entry['balance']
+        if entry['error'] or read_at is None or balance is None:
+            status = 'unknown'
+        elif entry['blocked'] is True or balance['amount'] <= 0:
+            status = 'out'
+        elif balance['currency'] == 'USD' and balance['amount'] < BALANCE_LOW_USD:
+            status = 'high'
+        else:
+            status = 'ok'
+        until = None
+    elif entry['kind'] == 'activity':
         activity = entry['activity']
         cooldown = activity['cooldown_until'] if activity else None
         if entry['error'] or activity is None:
@@ -355,9 +378,12 @@ def _account_card(host, entry, now):
         until = None
     else:
         status, until = 'unknown', None
-    return {'id': entry['id'], 'label': entry['label'], 'kind': entry['kind'], 'host': host,
+    card = {'id': entry['id'], 'label': entry['label'], 'kind': entry['kind'], 'host': host,
             'status': status, 'status_label': ACCOUNT_LABELS[status], 'until': until,
             'read_at': read_at, 'age_s': age,
             'stale': bool(age is not None and age > ACCOUNT_STALE_S),
             'checked_at': entry['checked_at'], 'error': entry['error'], 'blocked': entry['blocked'],
             'limits': limits, 'activity': entry['activity']}
+    if entry['kind'] == 'balance':
+        card['balance'] = entry['balance']
+    return card
