@@ -44,6 +44,23 @@ def account_rows(accounts):
     for a in accounts if isinstance(accounts, list) else []:
         try:
             label = str(a['label'])[:40]
+            if a.get('kind') == 'balance':
+                b = a.get('balance') or {}
+                amount = b.get('amount')
+                if type(amount) in (int, float) and math.isfinite(amount):
+                    cur = str(b.get('currency'))[:3]
+                    value = f'${amount:.2f}' if cur == 'USD' else f'{amount:.2f} {cur}'
+                else:
+                    value = '?'
+                status = a.get('status')
+                note = 'prepaid balance'
+                if a.get('error'):
+                    note += ' (last read failed)'
+                if a.get('stale'):
+                    note += ' (old reading)'
+                rows.append(dict(label=label, pct=None, value=value, note=note,
+                                 level=status if status in ('ok', 'high', 'out') else 'none'))
+                continue
             if a.get('kind') != 'meter':
                 act = a.get('activity') or {}
                 rows.append(dict(label=label, pct=None, level='none',
