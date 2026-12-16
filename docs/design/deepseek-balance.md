@@ -47,6 +47,9 @@ The collector posts before it refreshes, so the first post after step 2 shows NO
 - The server accepts a balance entry whose `balance` and `blocked` disagree (for example a reading with `blocked: null`); the collector never sends one.
 - The Cinnamon card adds "(last read failed)" to a balance row after a failed read; the contract did not ask for it.
 - On the phone widget's smallest wide size, "DeepSeek" shows as "Deep" (as "Gemini" shows as "Gem").
+- The 20 s read timeout is per socket operation, not a wall-clock deadline: a reply that trickles in can hold one collector pass longer (code review 2).
+- Amounts with more than 10 decimal places are refused as `bad-output`; DeepSeek sends 2.
+- Half-cent amounts can round differently in the Cinnamon card (Python) and the page/widget (JavaScript).
 
 ## Change log
 

@@ -61,9 +61,11 @@ widget = {
     const claudeLane = d ? Box(M.fillMaxWidth().height(24).semantics({ contentDescription: "Claude week " + Math.round(d.pct) + " percent used, stop line at 93" }), { contentAlignment: Alignment.CenterStart },
       Box(M.fillMaxWidth().height(12).clip(CircleShape).background(K.track), Box(M.fillMaxWidth(Math.min(1, Math.max(0.03, d.pct / 100))).fillMaxHeight().background(K.accent, CircleShape))),
       Row(M.fillMaxSize(), Spacer(M.weight(STOP)), Box(M.width(3).fillMaxHeight().background(K.accent, CircleShape)), Spacer(M.weight(100 - STOP)))) : null;
-    const accts = d ? d.accts : [], rs = grid && H < 200 || flat ? 13 : 15, compact = row1 && H < 190;
-    // Past 4 accounts, a wide enough grid takes 3 columns so every account stays in 2 rows.
+    const accts = d ? d.accts : [], rs = grid && H < 200 || flat ? 13 : 15;
+    // Past 4 accounts, a wide enough grid takes 3 columns so every account stays in 2 rows;
+    // a narrow large one takes the compact rows of the wide size so a third row still fits.
     const cols = accts.length > 4 && W - 2 * E >= 300 ? 3 : 2, colW = (W - 2 * E - 16 * (cols - 1)) / cols;
+    const compact = row1 && H < 190 || big && H < 360 && accts.length > 4 && cols === 2;
     const cell = a => { const cash = a.money != null, share = a.out ? 1 : Math.min(1, Math.max(0, (a.pct || 0) / 100)), v = cash ? a.money : a.out ? "OUT" : a.pct == null ? "?" : Math.round(a.pct) + "%";
       const num = say(v, rs, a.out ? FontWeight.Bold : SemiBold, ink, M, { fontFeatureSettings: "tnum" }), bar = m => cash ? Spacer(m.height(compact ? 4 : 6)) : Box(m.height(compact ? 4 : 6).clip(CircleShape).background(K.track), Box(M.fillMaxWidth(Math.max(0.03, share)).fillMaxHeight().background(K.accent, CircleShape)));
       return Column(M.fillMaxWidth().semantics({ contentDescription: cash ? a.name + " balance " + a.spoken : a.name + ", " + (a.out ? "out" : v + " of the week used") }), { verticalArrangement: gap(compact ? 2 : 4) },
