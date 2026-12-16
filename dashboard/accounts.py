@@ -47,6 +47,7 @@ KIND_KEYS = {'gemini': {'id', 'label', 'kind', 'command', 'ssh_host'},
              'activity': {'id', 'label', 'kind', 'log', 'provider', 'cooldown_file'},
              'deepseek': {'id', 'label', 'kind', 'key_file'}}
 DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance'
+DECIMAL = re.compile(r'^[0-9]{1,10}(\.[0-9]{1,10})?$')
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -338,10 +339,11 @@ def _read_key(path):
         with open(path, 'r', encoding='utf-8') as f:
             if os.fstat(f.fileno()).st_mode & 0o077:
                 return None
-            key = f.read(4096).strip()
+            raw = f.read(4097)
     except (OSError, UnicodeDecodeError):
         return None
-    if not key or not key.isprintable() or ' ' in key:
+    key = raw[:-1] if raw.endswith('\n') else raw
+    if len(raw) > 4096 or not key or not key.isprintable() or ' ' in key:
         return None
     return key
 
@@ -375,7 +377,7 @@ def read_deepseek(key_file, timeout=None, url=None):
         info = next((item for item in infos if isinstance(item, dict) and item.get('currency') == 'USD'),
                     infos[0])
         currency, total = info['currency'], info['total_balance']
-        if isinstance(total, bool) or not isinstance(total, (str, int, float)):
+        if not isinstance(total, str) or not DECIMAL.fullmatch(total):
             raise ValueError('bad amount')
         amount = float(total)
         if (not isinstance(currency, str) or not core.CURRENCY.fullmatch(currency)

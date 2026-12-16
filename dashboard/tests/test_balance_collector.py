@@ -86,6 +86,8 @@ def test_reads_usd_balance_and_sends_key_only_as_bearer(fake, key_file):
     (200, json.dumps({'is_available': True, 'balance_infos': [{'currency': 'USD', 'total_balance': '-1'}]}).encode(), 'bad-output'),
     (200, json.dumps({'is_available': True, 'balance_infos': [{'currency': 'USD'}]}).encode(), 'bad-output'),
     (200, json.dumps({'is_available': True, 'balance_infos': [{'currency': 'USD', 'total_balance': True}]}).encode(), 'bad-output'),
+    (200, json.dumps({'is_available': True, 'balance_infos': [{'currency': 'USD', 'total_balance': 3.83}]}).encode(), 'bad-output'),
+    (200, json.dumps({'is_available': True, 'balance_infos': [{'currency': 'USD', 'total_balance': '1_2.50'}]}).encode(), 'bad-output'),
 ])
 def test_http_and_reply_errors_become_codes(fake, key_file, status, body, error):
     fake.status, fake.body = status, body
@@ -106,7 +108,8 @@ def test_redirect_not_followed(fake, key_file):
     assert [path for path, _ in fake.seen] == ['/user/balance']
 
 
-@pytest.mark.parametrize('content,mode', [(KEY, 0o644), ('', 0o600), (KEY + '\n' + KEY, 0o600)])
+@pytest.mark.parametrize('content,mode', [(KEY, 0o644), ('', 0o600), (KEY + '\n' + KEY, 0o600),
+                                          (KEY + '\n\n', 0o600), ('k' * 5000, 0o600)])
 def test_bad_key_file_sends_nothing(fake, tmp_path, content, mode):
     path = tmp_path / 'api_key'
     path.write_text(content)
@@ -164,23 +167,29 @@ def test_end_to_end_balance_reaches_summary_and_key_never_leaves(tmp_path, fake,
         card = json.loads(summary_text)['accounts'][0]
         assert card['status'] == 'ok' and card['balance'] == {'amount': 3.83, 'currency': 'USD'}
 
-        # A failed read keeps the last good amount and shows the error.
-        fake.status = 500
-        collector.refresh_accounts(collector.load_config(config), state, force=True)
-        assert collector.main(args) == 0
-        card = json.loads(request(httpd.server_address[1])[2])['accounts'][0]
-        assert card['error'] == 'failed' and card['balance']['amount'] == 3.83
+        def no_leak(stage):
+            out = capsys.readouterr()
+            db = sqlite3.connect('file:' + str(state / 'collector.db') + '?mode=ro', uri=True)
+            cache_text = ' '.join(row[0] for row in db.execute('SELECT entry_json FROM account_cache'))
+            db.close()
+            db = sqlite3.connect('file:' + str(tmp_path / 'dashboard.db') + '?mode=ro', uri=True)
+            payload_text = ' '.join(row[0] for row in db.execute('SELECT payload_json FROM snapshots'))
+            db.close()
+            summary_now = request(httpd.server_address[1])[2].decode()
+            for place, text in (('payload', payload_text), ('cache', cache_text), ('summary', summary_now),
+                                ('stdout', out.out), ('stderr', out.err)):
+                assert 'CANARY' not in text, 'key leaked into the ' + place + ' after ' + stage
 
-        out = capsys.readouterr()
-        db = sqlite3.connect('file:' + str(state / 'collector.db') + '?mode=ro', uri=True)
-        cache_text = ' '.join(row[0] for row in db.execute('SELECT entry_json FROM account_cache'))
-        db.close()
-        db = sqlite3.connect('file:' + str(tmp_path / 'dashboard.db') + '?mode=ro', uri=True)
-        payload_text = ' '.join(row[0] for row in db.execute('SELECT payload_json FROM snapshots'))
-        db.close()
-        for place, text in (('payload', payload_text), ('cache', cache_text), ('summary', summary_text),
-                            ('stdout', out.out), ('stderr', out.err)):
-            assert 'CANARY' not in text, 'key leaked into the ' + place
+        no_leak('a good read')
+        # A failed read keeps the last good amount and shows the error; the key leaks on no failure path.
+        for status, body, error in ((500, b'{}', 'failed'), (401, b'{}', 'signed-out'),
+                                    (200, b'not json', 'bad-output'), (302, b'', 'failed')):
+            fake.status, fake.body = status, body
+            collector.refresh_accounts(collector.load_config(config), state, force=True)
+            assert collector.main(args) == 0
+            card = json.loads(request(httpd.server_address[1])[2])['accounts'][0]
+            assert card['error'] == error and card['balance']['amount'] == 3.83
+            no_leak('HTTP %d' % status)
     finally:
         httpd.shutdown()
         httpd.server_close()

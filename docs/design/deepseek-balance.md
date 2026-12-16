@@ -44,6 +44,9 @@ The collector posts before it refreshes, so the first post after step 2 shows NO
 
 - The widget shows no per-account staleness (same as meters today).
 - The page and widget JavaScript have no automated tests; they are checked by eye on live data.
+- The server accepts a balance entry whose `balance` and `blocked` disagree (for example a reading with `blocked: null`); the collector never sends one.
+- The Cinnamon card adds "(last read failed)" to a balance row after a failed read; the contract did not ask for it.
+- On the phone widget's smallest wide size, "DeepSeek" shows as "Deep" (as "Gemini" shows as "Gem").
 
 ## Change log
 
