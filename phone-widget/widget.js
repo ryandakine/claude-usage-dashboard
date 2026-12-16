@@ -14,9 +14,11 @@ const fits = (room, pitch, ctx) => Math.max(1, Math.floor(room / (pitch * Math.m
 const ago = ms => { const m = Math.round(ms / 60000); return m < 60 ? m + "m" : m < 2880 ? Math.round(m / 60) + "h" : Math.round(m / 1440) + "d"; };
 const when = (ms, ctx, opts) => new Intl.DateTimeFormat(ctx.locale, { timeZone: ctx.timeZone, ...opts }).format(new Date(ms));
 const thin = (series, n = 48) => { const s = (series || []).map(p => p[1]).filter(v => typeof v === "number"); if (s.length <= n) return s; const step = s.length / n; return Array.from({ length: n }, (_, i) => s[Math.min(s.length - 1, Math.round((i + 1) * step) - 1)]); };
-// A prepaid balance (kind "balance") has an amount, not a percent: "$3.83", spoken "3 dollars 83".
+// A prepaid balance (kind "balance") shows its amount, "$3.83", spoken "3 dollars 83";
+// its bar is the share of the last top-up already spent (used_pct), when the dashboard knows it.
 const money = b => b && typeof b.amount === "number" ? (b.currency === "USD" ? "$" + b.amount.toFixed(2) : b.amount.toFixed(2) + " " + String(b.currency || "").slice(0, 3)) : "?";
 const spoken = b => { if (!b || typeof b.amount !== "number") return "no reading"; const [whole, cents] = b.amount.toFixed(2).split("."); return b.currency === "USD" ? whole + " dollars " + Number(cents) : whole + "." + cents + " " + b.currency; };
+const usedOf = b => b && typeof b.used_pct === "number" && b.used_pct >= 0 && b.used_pct <= 100 ? b.used_pct : null;
 const lane = a => { const l = a.limits || [], wk = l.find(x => x.window_minutes === 10080) || l[0]; return { id: a.id, name: a.label, pct: wk ? wk.used_pct : null, out: a.status === "out" }; };
 
 widget = {
@@ -31,7 +33,7 @@ widget = {
     const all = j.accounts || [], bal = all.filter(a => a && a.kind === "balance").slice(0, 6), met = all.filter(a => a && a.kind === "meter").slice(0, 6 - bal.length);
     ctx.state.d = {
       pct: w.pct, landing: p.available ? p.landing_pct : null, stopAt: p.stop_at ? p.stop_at * 1000 : null, stopNow: !!p.stop_now, resetsAt: (w.resets_at || 0) * 1000,
-      accts: met.map(lane).concat(bal.map(a => ({ id: a.id, name: a.label, money: money(a.balance), spoken: spoken(a.balance), out: a.status === "out" }))),
+      accts: met.map(lane).concat(bal.map(a => ({ id: a.id, name: a.label, money: money(a.balance), spoken: spoken(a.balance), pct: usedOf(a.balance), out: a.status === "out" }))),
       series: thin(w.series),
     };
     ctx.state.at = ctx.now; ctx.state.failed = 0;
@@ -66,10 +68,13 @@ widget = {
     // a narrow large one takes the compact rows of the wide size so a third row still fits.
     const cols = accts.length > 4 && W - 2 * E >= 300 ? 3 : 2, colW = (W - 2 * E - 16 * (cols - 1)) / cols;
     const compact = row1 && H < 190 || big && H < 360 && accts.length > 4 && cols === 2;
-    const cell = a => { const cash = a.money != null, share = a.out ? 1 : Math.min(1, Math.max(0, (a.pct || 0) / 100)), v = cash ? a.money : a.out ? "OUT" : a.pct == null ? "?" : Math.round(a.pct) + "%";
-      const num = say(v, rs, a.out ? FontWeight.Bold : SemiBold, ink, M, { fontFeatureSettings: "tnum" }), bar = m => cash ? Spacer(m.height(compact ? 4 : 6)) : Box(m.height(compact ? 4 : 6).clip(CircleShape).background(K.track), Box(M.fillMaxWidth(Math.max(0.03, share)).fillMaxHeight().background(K.accent, CircleShape)));
-      return Column(M.fillMaxWidth().semantics({ contentDescription: cash ? a.name + " balance " + a.spoken : a.name + ", " + (a.out ? "out" : v + " of the week used") }), { verticalArrangement: gap(compact ? 2 : 4) },
-        compact ? Row(M.fillMaxWidth(), { verticalAlignment: middle, horizontalArrangement: gap(8) }, say(colW < 130 ? a.name.replace("Gemini", "Gem").replace("DeepSeek", "Deep") : a.name, rs, Medium, ink, M.weight(1)), num) : say(a.name, rs, Medium, ink),
+    // A balance with a known share reads like the other lanes: its bar and "23%" used, the money beside its name.
+    const cellW = grid ? colW : W - 2 * E, short = n => cellW < 130 ? n.replace("Gemini", "Gem").replace("DeepSeek", "Deep") : n;
+    const cell = a => { const cash = a.money != null, share = a.out ? 1 : Math.min(1, Math.max(0, (a.pct || 0) / 100)), v = cash ? (a.pct == null ? a.money : Math.round(a.pct) + "%") : a.out ? "OUT" : a.pct == null ? "?" : Math.round(a.pct) + "%";
+      const title = cash && a.pct != null ? short(a.name) + (compact ? "" : "  " + a.money) : a.name;
+      const num = say(v, rs, a.out ? FontWeight.Bold : SemiBold, ink, M, { fontFeatureSettings: "tnum" }), bar = m => cash && a.pct == null && !a.out ? Spacer(m.height(compact ? 4 : 6)) : Box(m.height(compact ? 4 : 6).clip(CircleShape).background(K.track), Box(M.fillMaxWidth(Math.max(0.03, share)).fillMaxHeight().background(K.accent, CircleShape)));
+      return Column(M.fillMaxWidth().semantics({ contentDescription: cash ? a.name + " balance " + a.spoken + (a.pct != null ? ", " + Math.round(a.pct) + " percent of the last top-up used" : "") : a.name + ", " + (a.out ? "out" : v + " of the week used") }), { verticalArrangement: gap(compact ? 2 : 4) },
+        compact ? Row(M.fillMaxWidth(), { verticalAlignment: middle, horizontalArrangement: gap(8) }, say(short(title), rs, Medium, ink, M.weight(1)), num) : say(title, rs, Medium, ink),
         compact ? bar(M.fillMaxWidth()) : Row(M.fillMaxWidth(), { verticalAlignment: middle, horizontalArrangement: gap(8) }, bar(M.weight(1)), num)); };
     const cellH = Math.round(rs * 1.17 * 2 + 4) + 2;
     const gridOf = m => accts.length ? LazyVerticalGrid(m, { columns: GridCells.Fixed(cols), horizontalArrangement: gap(16), verticalArrangement: gap(compact ? 3 : 8) }, items(accts, { key: a => a.id }, cell)) : Spacer(m);
