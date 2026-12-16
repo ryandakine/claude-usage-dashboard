@@ -215,6 +215,7 @@ def test_old_balance_reading_dropped():
     ({'amount': 3.83, 'currency': 'USD', 'peak': 3.83}, 3.00, 3.83),     # spending keeps the high point
     ({'amount': 3.00, 'currency': 'USD', 'peak': 3.83}, 2.50, 3.83),
     ({'amount': 2.50, 'currency': 'USD', 'peak': 3.83}, 12.50, 12.50),   # a top-up starts a new 100%
+    ({'amount': 3.00, 'currency': 'USD', 'peak': 9.00}, 5.00, 5.00),     # a small top-up still starts over
     ({'amount': 3.00, 'currency': 'CNY', 'peak': 9.00}, 2.00, 2.00),     # another currency starts over
     ({'amount': 3.00, 'currency': 'USD', 'peak': 'junk'}, 2.00, 2.00),   # a broken cache starts over
 ])
