@@ -91,3 +91,17 @@ def test_card_survives_bad_server_values():
     assert rows[1]['note'] == 'week resets ?' and rows[2]['note'] == 'out until ?'
     json.dumps(rows, allow_nan=False)
     assert r.when(1e30) == '?'
+
+
+def test_balance_row_shows_money_not_a_bar():
+    # A prepaid balance has no percent: the pop-up shows the amount and no bar.
+    rows = r.account_rows([
+        {'label': 'DeepSeek', 'kind': 'balance', 'status': 'ok', 'balance': {'amount': 3.83, 'currency': 'USD'}},
+        {'label': 'Other', 'kind': 'balance', 'status': 'high', 'stale': True, 'error': 'failed',
+         'balance': {'amount': 12.5, 'currency': 'CNY'}},
+        {'label': 'Empty', 'kind': 'balance', 'status': 'unknown', 'balance': None},
+    ])
+    assert [(x['value'], x['pct'], x['level']) for x in rows] == [
+        ('$3.83', None, 'ok'), ('12.50 CNY', None, 'high'), ('?', None, 'none')]
+    assert rows[0]['note'] == 'prepaid balance'
+    assert rows[1]['note'] == 'prepaid balance (last read failed) (old reading)'

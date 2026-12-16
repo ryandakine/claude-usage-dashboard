@@ -345,7 +345,7 @@ class ClaudeUsageApplet extends Applet.TextApplet {
 
             const accounts = Array.isArray(card.accounts) ? card.accounts : [];
             if (accounts.length > 0) {
-                box.add_actor(this._label('Other accounts (week used)',
+                box.add_actor(this._label('Other accounts',
                     'font-size: 14px; opacity: 0.8; padding-top: 10px;'));
             }
             for (let i = 0; i < accounts.length; i++) {

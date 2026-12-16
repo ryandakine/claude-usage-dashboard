@@ -1111,6 +1111,22 @@
     return wrap;
   }
 
+  function formatBalance(balance) {
+    if (!balance || typeof balance !== 'object' || !isFiniteNum(balance.amount)) {
+      return null;
+    }
+    const amount = balance.amount.toFixed(2);
+    return balance.currency === 'USD' ? '$' + amount : amount + ' ' + String(balance.currency || '').slice(0, 3);
+  }
+
+  function renderBalanceLine(balance) {
+    const wrap = createEl('div', 'account-activity');
+    const text = formatBalance(balance);
+    wrap.appendChild(createEl('p', 'account-activity-line',
+      text ? 'Prepaid balance: ' + text : 'Prepaid balance: no reading'));
+    return wrap;
+  }
+
   function renderAccountCard(account) {
     const status = accountStatus(account);
     const level = accountBadgeLevel(status);
@@ -1142,6 +1158,8 @@
 
     if (account && account.kind === 'activity') {
       card.appendChild(renderActivityLines(account.activity));
+    } else if (account && account.kind === 'balance') {
+      card.appendChild(renderBalanceLine(account.balance));
     } else {
       for (const limit of limits) {
         if (limit && typeof limit === 'object') {

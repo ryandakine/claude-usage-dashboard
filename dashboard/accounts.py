@@ -14,6 +14,8 @@ import signal
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
 
 try:
     from . import usage_core as core
@@ -39,10 +41,22 @@ SSH_HOST_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 SSH_COMMAND_RE = re.compile(r'^[A-Za-z0-9._/~-]{1,200}$')
 PROVIDER_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
 ACCOUNT_KEYS = {'id', 'label', 'kind', 'command', 'ssh_host', 'home', 'log', 'provider',
-                 'cooldown_file'}
+                 'cooldown_file', 'key_file'}
 KIND_KEYS = {'gemini': {'id', 'label', 'kind', 'command', 'ssh_host'},
              'codex': {'id', 'label', 'kind', 'command', 'home'},
-             'activity': {'id', 'label', 'kind', 'log', 'provider', 'cooldown_file'}}
+             'activity': {'id', 'label', 'kind', 'log', 'provider', 'cooldown_file'},
+             'deepseek': {'id', 'label', 'kind', 'key_file'}}
+DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance'
+DECIMAL = re.compile(r'^[0-9]{1,10}(\.[0-9]{1,10})?$')
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+# No ambient proxy, and never follow a redirect: the bearer key must not reach another host.
+_open_url = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open
 
 
 class Result:
@@ -319,6 +333,62 @@ def read_codex(command, home, timeout=None):
         return Result(error='failed')
 
 
+def _read_key(path):
+    """The API key, or None when the file is missing, shared with group/others, or not one line."""
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            if os.fstat(f.fileno()).st_mode & 0o077:
+                return None
+            raw = f.read(4097)
+    except (OSError, UnicodeDecodeError):
+        return None
+    key = raw[:-1] if raw.endswith('\n') else raw
+    if len(raw) > 4096 or not key or not key.isprintable() or ' ' in key:
+        return None
+    return key
+
+
+def read_deepseek(key_file, timeout=None, url=None):
+    """Read a DeepSeek prepaid balance. Errors are codes only; the key is never echoed."""
+    key = _read_key(key_file)
+    if key is None:
+        return Result(error='signed-out')
+    request = urllib.request.Request(url or DEEPSEEK_BALANCE_URL, headers={'Authorization': 'Bearer ' + key,
+                                                   'Accept': 'application/json'})
+    try:
+        with _open_url(request, timeout=timeout or READ_TIMEOUT_S) as response:
+            raw = response.read(OUTPUT_CAP + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        return Result(error='signed-out' if error.code in (401, 403) else 'failed')
+    except TimeoutError:
+        return Result(error='timeout')
+    except urllib.error.URLError as error:
+        return Result(error='timeout' if isinstance(error.reason, TimeoutError) else 'unreachable')
+    except (OSError, ValueError):
+        return Result(error='unreachable')
+    if len(raw) > OUTPUT_CAP:
+        return Result(error='bad-output')
+    try:
+        data = json.loads(raw)
+        available, infos = data['is_available'], data['balance_infos']
+        if type(available) is not bool or not isinstance(infos, list) or not infos:
+            raise ValueError('bad shape')
+        info = next((item for item in infos if isinstance(item, dict) and item.get('currency') == 'USD'),
+                    infos[0])
+        currency, total = info['currency'], info['total_balance']
+        if not isinstance(total, str) or not DECIMAL.fullmatch(total):
+            raise ValueError('bad amount')
+        amount = float(total)
+        if (not isinstance(currency, str) or not core.CURRENCY.fullmatch(currency)
+                or not math.isfinite(amount) or not 0 <= amount <= 1e9):
+            raise ValueError('bad amount')
+    except (ValueError, KeyError, TypeError, IndexError, RecursionError):
+        return Result(error='bad-output')
+    return Result({'blocked': not available, 'limits': [],
+                   'balance': {'amount': amount, 'currency': currency}})
+
+
 def _activity_entry(activity, error=None):
     return Result({'activity': activity}, error)
 
@@ -445,6 +515,8 @@ def _config_reason(config):
                     return 'command is not safe to pass through ssh'
         if kind == 'codex' and (not isinstance(entry.get('home'), str) or not entry['home']):
             return 'invalid codex home'
+        if kind == 'deepseek' and (not isinstance(entry.get('key_file'), str) or not entry['key_file']):
+            return 'invalid key file'
         if kind == 'activity':
             if not isinstance(entry.get('log'), str) or not entry['log']:
                 return 'invalid activity log'
@@ -473,6 +545,8 @@ def prepare_accounts(config):
             item['command'] = os.path.expanduser(item['command'])
         if item['kind'] == 'codex':
             item['home'] = os.path.expanduser(item['home'])
+        elif item['kind'] == 'deepseek':
+            item['key_file'] = os.path.expanduser(item['key_file'])
         elif item['kind'] == 'activity':
             item['log'] = os.path.expanduser(item['log'])
             if 'cooldown_file' in item:
@@ -488,6 +562,8 @@ def read_account(entry, timeout=None):
             return read_gemini(entry['command'], entry.get('ssh_host'), timeout)
         if entry['kind'] == 'codex':
             return read_codex(entry['command'], entry['home'], timeout)
+        if entry['kind'] == 'deepseek':
+            return read_deepseek(entry['key_file'], timeout)
         return read_activity(entry['log'], entry['provider'], entry.get('cooldown_file'))
     except Exception:
         return Result(error='failed')
