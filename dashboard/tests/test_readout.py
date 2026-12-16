@@ -47,9 +47,9 @@ def test_card_rows_match_phone_widget():
     # The pop-up must read like the phone widget: OUT fills the bar, the week
     # limit (not the 5-hour one) is the number shown, junk rows are dropped.
     accounts = [
-        {'label': 'Gemini main', 'kind': 'meter', 'status': 'out', 'until': NOW + 3600,
+        {'label': 'Account A', 'kind': 'meter', 'status': 'out', 'until': NOW + 3600,
          'limits': [{'window_minutes': 10080, 'used_pct': 100.0, 'resets_at': NOW + 3600}]},
-        {'label': 'Codex 710', 'kind': 'meter', 'status': 'ok', 'stale': True,
+        {'label': 'Account B', 'kind': 'meter', 'status': 'ok', 'stale': True,
          'limits': [{'window_minutes': 300, 'used_pct': 5.0, 'resets_at': NOW + 60},
                     {'window_minutes': 10080, 'used_pct': 60.0, 'resets_at': NOW + 7200}]},
         {'label': 'Grok', 'kind': 'activity', 'status_label': 'NO METER', 'limits': [],
@@ -58,7 +58,7 @@ def test_card_rows_match_phone_widget():
         'not a dict',
     ]
     rows = r.account_rows(accounts)
-    assert [x['label'] for x in rows] == ['Gemini main', 'Codex 710', 'Grok']
+    assert [x['label'] for x in rows] == ['Account A', 'Account B', 'Grok']
     assert rows[0]['value'] == 'OUT' and rows[0]['pct'] == 100.0 and rows[0]['note'].startswith('out until ')
     assert rows[1]['value'] == '60%' and rows[1]['note'].endswith('(old reading)')
     assert rows[2]['pct'] is None and rows[2]['note'] == '3 calls today'
