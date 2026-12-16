@@ -53,12 +53,14 @@ def account_rows(accounts):
                 else:
                     value = '?'
                 status = a.get('status')
-                note = 'prepaid balance'
+                used = b.get('used_pct')
+                used = used if type(used) in (int, float) and math.isfinite(used) and 0 <= used <= 100 else None
+                note = 'prepaid balance' + ('' if used is None else f', {used:.0f}% of last top-up used')
                 if a.get('error'):
                     note += ' (last read failed)'
                 if a.get('stale'):
                     note += ' (old reading)'
-                rows.append(dict(label=label, pct=None, value=value, note=note,
+                rows.append(dict(label=label, pct=used, value=value, note=note,
                                  level=status if status in ('ok', 'high', 'out') else 'none'))
                 continue
             if a.get('kind') != 'meter':

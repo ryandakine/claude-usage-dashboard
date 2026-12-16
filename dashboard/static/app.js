@@ -1122,8 +1122,12 @@
   function renderBalanceLine(balance) {
     const wrap = createEl('div', 'account-activity');
     const text = formatBalance(balance);
+    const used = balance && isFiniteNum(balance.used_pct) ? Math.round(balance.used_pct) + '% of the last top-up used' : null;
     wrap.appendChild(createEl('p', 'account-activity-line',
       text ? 'Prepaid balance: ' + text : 'Prepaid balance: no reading'));
+    if (text && used) {
+      wrap.appendChild(createEl('p', 'account-activity-line', used));
+    }
     return wrap;
   }
 

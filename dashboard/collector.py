@@ -302,6 +302,18 @@ def collect(config, state_dir, now=None):
         db.close()
 
 
+def _with_peak(new, previous):
+    """Add the balance's high point since its last top-up; a rise in the amount is a top-up."""
+    prev = previous.get('balance') if isinstance(previous, dict) else None
+    peak = new['amount']
+    if (isinstance(prev, dict) and prev.get('currency') == new['currency']
+            and type(prev.get('amount')) in (int, float) and new['amount'] <= prev['amount']):
+        old = prev.get('peak')
+        if type(old) in (int, float) and prev['amount'] <= old <= 1e9:
+            peak = old
+    return dict(new, peak=peak)
+
+
 def _carried(previous):
     """The last good reading to keep through a failed read; nothing when it is unusable."""
     try:
@@ -346,7 +358,8 @@ def refresh_accounts(config, state_dir, now=None, force=False):
                                   'blocked': result.reading.get('blocked'),
                                   'limits': result.reading.get('limits') or []}
                         if 'balance' in result.reading:
-                            stored['balance'] = result.reading['balance']
+                            balance = result.reading['balance']
+                            stored['balance'] = _with_peak(balance, cache.get(name)) if balance else balance
                     else:
                         stored = dict(_carried(cache.get(name)), checked_at=at, error=result.error)
                     db.execute('INSERT OR REPLACE INTO account_cache VALUES (?,?)',

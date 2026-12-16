@@ -105,3 +105,10 @@ def test_balance_row_shows_money_not_a_bar():
         ('$3.83', None, 'ok'), ('12.50 CNY', None, 'high'), ('?', None, 'none')]
     assert rows[0]['note'] == 'prepaid balance'
     assert rows[1]['note'] == 'prepaid balance (last read failed) (old reading)'
+
+
+def test_balance_row_bar_is_share_of_top_up_used():
+    rows = r.account_rows([{'label': 'DeepSeek', 'kind': 'balance', 'status': 'ok',
+                            'balance': {'amount': 3.83, 'currency': 'USD', 'peak': 5.0, 'used_pct': 23.4}}])
+    assert (rows[0]['value'], rows[0]['pct']) == ('$3.83', 23.4)
+    assert rows[0]['note'] == 'prepaid balance, 23% of last top-up used'

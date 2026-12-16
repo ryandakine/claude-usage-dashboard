@@ -165,7 +165,8 @@ def test_end_to_end_balance_reaches_summary_and_key_never_leaves(tmp_path, fake,
         assert collector.main(args) == 0  # the reading arrives with this run
         summary_text = request(httpd.server_address[1])[2].decode()
         card = json.loads(summary_text)['accounts'][0]
-        assert card['status'] == 'ok' and card['balance'] == {'amount': 3.83, 'currency': 'USD'}
+        assert card['status'] == 'ok'
+        assert card['balance'] == {'amount': 3.83, 'currency': 'USD', 'peak': 3.83, 'used_pct': 0.0}
 
         def no_leak(stage):
             out = capsys.readouterr()
@@ -206,3 +207,66 @@ def test_old_balance_reading_dropped():
     assert built['kind'] == 'balance' and built['read_at'] is None and built['balance'] is None
     assert core.validate_account(built, now)
     assert collector._fallback_account(entry)['balance'] is None
+
+
+@pytest.mark.parametrize('previous,amount,peak', [
+    (None, 3.83, 3.83),                                                   # first reading
+    ({'amount': 3.83, 'currency': 'USD'}, 3.83, 3.83),                   # cache from before peaks existed
+    ({'amount': 5.00, 'currency': 'USD'}, 3.83, 3.83),                   # ...starts over even after spending
+    ({'amount': 3.83, 'currency': 'USD', 'peak': 3.83}, 3.00, 3.83),     # spending keeps the high point
+    ({'amount': 3.00, 'currency': 'USD', 'peak': 3.83}, 2.50, 3.83),
+    ({'amount': 2.50, 'currency': 'USD', 'peak': 3.83}, 12.50, 12.50),   # a top-up starts a new 100%
+    ({'amount': 3.00, 'currency': 'USD', 'peak': 9.00}, 5.00, 5.00),     # a small top-up still starts over
+    ({'amount': 3.00, 'currency': 'CNY', 'peak': 9.00}, 2.00, 2.00),     # another currency starts over
+    ({'amount': 3.00, 'currency': 'USD', 'peak': 'junk'}, 2.00, 2.00),   # a broken cache starts over
+    ({'amount': 5.00, 'currency': 'USD', 'peak': 4.00}, 3.83, 3.83),     # a peak below its own amount is broken
+])
+def test_peak_tracks_last_top_up(previous, amount, peak):
+    cached = None if previous is None else {'balance': previous}
+    new = {'amount': amount, 'currency': 'USD'}
+    assert collector._with_peak(new, cached) == dict(new, peak=peak)
+
+
+def test_end_to_end_used_percent_follows_spending_and_top_up(tmp_path, fake, key_file, monkeypatch):
+    monkeypatch.setattr(accounts, 'DEEPSEEK_BALANCE_URL', fake.url)
+    projects = tmp_path / 'projects'
+    projects.mkdir()
+    state = tmp_path / 'state'
+    token = tmp_path / 'token'
+    token.write_text(TOKEN)
+    token.chmod(0o600)
+    meter = tmp_path / 'meter.json'
+    now = time.time()
+    meter.write_text(json.dumps({'ts': now - 10, 'seven_day': {'used_percentage': 34,
+                     'resets_at': now + 2 * 86400}, 'five_hour': None}))
+    cfg = {'host': 'example.invalid', 'projects_dir': str(projects), 'meter_file': str(meter),
+           'token_file': str(token), 'hide_projects': [], 'accounts_interval_s': 600, 'accounts': [
+               {'id': 'deepseek', 'label': 'DeepSeek', 'kind': 'deepseek', 'key_file': str(key_file)}]}
+    store = server.Store(tmp_path / 'dashboard.db', {'hosts': ['example.invalid'],
+                         'token_sha256': hashlib.sha256(TOKEN.encode()).hexdigest()})
+    httpd = server.make_server(store, port=0, static_dir=tmp_path)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        cfg['server_url'] = 'http://127.0.0.1:' + str(httpd.server_address[1])
+        config = tmp_path / 'collector.json'
+        config.write_text(json.dumps(cfg))
+        args = ['--config', str(config), '--state-dir', str(state)]
+
+        def used_after(total):
+            fake.status = 200
+            fake.body = json.dumps({'is_available': True, 'balance_infos': [
+                {'currency': 'USD', 'total_balance': total}]}).encode()
+            collector.refresh_accounts(collector.load_config(config), state, force=True)
+            assert collector.main(args) == 0
+            return json.loads(request(httpd.server_address[1])[2])['accounts'][0]['balance']
+
+        assert collector.main(args) == 0  # first run sets up the collector's own database
+        assert used_after('5.00')['used_pct'] == 0.0
+        assert used_after('3.83')['used_pct'] == 23.4
+        assert used_after('15.00') == {'amount': 15.0, 'currency': 'USD', 'peak': 15.0, 'used_pct': 0.0}
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join()
+        store.close()
