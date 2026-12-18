@@ -120,7 +120,9 @@ def test_f13_partial_uninstall(sandbox, monkeypatch, part, mode):
     if part=='server':
         units,runtime=server_paths(sandbox,monkeypatch)
     else:
-        units=[sandbox/'.config/systemd/user'/name for name in ('usage-collector.service','usage-collector.timer')]
+        units=[sandbox/'.config/systemd/user'/name for name in (
+            'usage-collector.service','usage-collector.timer',
+            'usage-waiting.service','usage-waiting.timer')]
         runtime=sandbox/'.local/share/usage-dashboard'
     for unit in units:
         unit.parent.mkdir(parents=True,exist_ok=True); unit.write_text('synthetic unit')

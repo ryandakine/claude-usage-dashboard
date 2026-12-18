@@ -57,7 +57,16 @@
     warningsPanel: document.getElementById('warnings-panel'),
     warningsList: document.getElementById('warnings-list'),
     accountsPanel: document.getElementById('accounts-panel'),
-    accountsList: document.getElementById('accounts-list')
+    accountsList: document.getElementById('accounts-list'),
+    tasksPanel: document.getElementById('tasks-panel'),
+    tasksForget: document.getElementById('tasks-forget'),
+    tasksKeyForm: document.getElementById('tasks-key-form'),
+    tasksKey: document.getElementById('tasks-key'),
+    tasksStatus: document.getElementById('tasks-status'),
+    tasksCounts: document.getElementById('tasks-counts'),
+    tasksScans: document.getElementById('tasks-scans'),
+    tasksWarnings: document.getElementById('tasks-warnings'),
+    tasksGroups: document.getElementById('tasks-groups')
   };
 
   const ACCOUNT_LABELS = {
@@ -90,6 +99,35 @@
   let lastSparklineWidth = 0;
   let lastHeroAvailWidth = 0;
   let resizeTimerId = null;
+
+  // The board has its own clock, its own failure and its own key. None of
+  // these may change the Claude panels or the page-wide unreachable banner.
+  const TASKS_KEY_NAME = 'usage-dashboard-waiting-key';
+  const TASKS_OPEN_NAME = 'usage-dashboard-waiting-open';
+  const TASKS_GROUPS = [
+    { id: 'working', label: 'Working on it' },
+    { id: 'needs-you', label: 'Waiting on you', with: 'ready' },
+    { id: 'blocked', label: 'Blocked' },
+    { id: 'look', label: 'Needs a look' },
+    { id: 'needs-work', label: 'Needs work' },
+    { id: 'ideas', label: 'Ideas and improvements' },
+    { id: 'later', label: 'Later' },
+    { id: 'done-ish', label: 'Probably done' }
+  ];
+  const TASKS_KIND = {
+    pr: 'PR', branch: 'branch', repo: 'repo', deploy: 'deploy',
+    flagged: 'flagged', ledger: 'ledger'
+  };
+  const TASKS_STATE = {
+    ahead: 'ahead', diverged: 'diverged', gone: 'upstream gone',
+    'no-upstream': 'no upstream', detached: 'detached', 'no-remote': 'no remote'
+  };
+  const TASKS_SOURCE = {
+    github: 'GitHub', repos: 'repos', deploys: 'deploys', flagged: 'flagged', ledger: 'ledger'
+  };
+  let tasksInFlight = false;
+  let tasksStopped = false;
+  let tasksOpen = loadTasksOpen();
 
   function clearNode(node) {
     while (node.firstChild) {
@@ -1202,6 +1240,421 @@
     }
   }
 
+  function loadTasksOpen() {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem(TASKS_OPEN_NAME) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_err) {
+      return {};
+    }
+  }
+
+  function rememberTasksOpen() {
+    try {
+      window.localStorage.setItem(TASKS_OPEN_NAME, JSON.stringify(tasksOpen));
+    } catch (_err) {
+      // A full or blocked store must not stop the panel from drawing.
+    }
+  }
+
+  function readTasksKey() {
+    try {
+      const value = window.localStorage.getItem(TASKS_KEY_NAME);
+      return typeof value === 'string' && value ? value : '';
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  function storeTasksKey(value) {
+    window.localStorage.setItem(TASKS_KEY_NAME, value);
+  }
+
+  function clearTasksKey() {
+    try {
+      window.localStorage.removeItem(TASKS_KEY_NAME);
+    } catch (_err) {
+      // Asking again is what matters; a stuck store still shows the form.
+    }
+  }
+
+  function tasksMessage(text) {
+    dom.tasksStatus.hidden = false;
+    dom.tasksStatus.textContent = text;
+  }
+
+  function showTasksKeyForm(message) {
+    tasksMessage(message);
+    dom.tasksKeyForm.hidden = false;
+    dom.tasksForget.hidden = true;
+    dom.tasksCounts.hidden = true;
+    dom.tasksScans.hidden = true;
+    dom.tasksWarnings.hidden = true;
+    clearNode(dom.tasksGroups);
+  }
+
+  function tasksList(board, name) {
+    const groups = board && board.groups;
+    const rows = groups && groups[name];
+    return Array.isArray(rows) ? rows.filter((row) => row && typeof row === 'object') : [];
+  }
+
+  function tasksCount(board, name) {
+    const counts = board && board.counts;
+    const value = counts && counts[name];
+    return isFiniteNum(value) ? value : tasksList(board, name).length;
+  }
+
+  function tasksNotShown(board, name) {
+    const shown = board && board.not_shown;
+    const value = shown && shown[name];
+    return isFiniteNum(value) && value > 0 ? value : 0;
+  }
+
+  function tasksHeader(board) {
+    const ready = tasksCount(board, 'ready');
+    const blocked = tasksCount(board, 'blocked');
+    const look = tasksCount(board, 'look');
+    const laterOld = tasksList(board, 'later').filter((row) => row.old).length;
+    const parts = [
+      'Working ' + tasksCount(board, 'working'),
+      'Waiting on you ' + tasksCount(board, 'needs-you') + ' + ' + ready,
+      'Needs work ' + tasksCount(board, 'needs-work'),
+      'Ideas ' + tasksCount(board, 'ideas'),
+      'Later ' + tasksCount(board, 'later') + (laterOld ? ' (' + laterOld + ' old)' : ''),
+      'Probably done ' + tasksCount(board, 'done-ish')
+    ];
+    dom.tasksCounts.hidden = false;
+    dom.tasksCounts.textContent = parts.join(' · ');
+    dom.tasksStatus.hidden = false;
+    dom.tasksStatus.textContent =
+      'Waiting on you: ' + ready + ' ready, ' + blocked + ' blocked, ' + look + ' to look at';
+  }
+
+  function tasksScanLine(board) {
+    const hosts = Array.isArray(board && board.hosts) ? board.hosts : [];
+    const bits = [];
+    const warnings = [];
+    for (const host of hosts) {
+      if (!host || typeof host !== 'object') {
+        continue;
+      }
+      const name = typeof host.name === 'string' && host.name ? host.name : 'a machine';
+      if (host.silent) {
+        const when = isFiniteNum(host.scanned_at) ? formatFullDateTime(host.scanned_at) : 'an unknown time';
+        warnings.push(name + ' not reporting since ' + when);
+      }
+      const sources = host.sources && typeof host.sources === 'object' ? host.sources : {};
+      for (const source of Object.keys(TASKS_SOURCE)) {
+        const entry = sources[source];
+        if (!entry || typeof entry !== 'object' || entry.state === 'off') {
+          continue;
+        }
+        const label = name + ' ' + TASKS_SOURCE[source];
+        if (entry.state === 'failed' || entry.state === 'partial') {
+          const when = isFiniteNum(entry.last_ok) ? ', last good ' + formatAge(Math.max(0, (board.generated_at || 0) - entry.last_ok)) : '';
+          warnings.push(label + ' ' + entry.state + when);
+        } else if (entry.state === 'ok' && isFiniteNum(entry.last_ok)) {
+          bits.push(label + ' ' + formatAge(Math.max(0, (isFiniteNum(board.generated_at) ? board.generated_at : entry.last_ok) - entry.last_ok)));
+        }
+        if (source === 'repos' && isFiniteNum(entry.scanned) && isFiniteNum(entry.total)) {
+          bits.push(entry.scanned + ' of ' + entry.total + ' repos rescanned');
+        }
+      }
+    }
+    dom.tasksScans.hidden = bits.length === 0;
+    dom.tasksScans.textContent = bits.join(' · ');
+    dom.tasksWarnings.hidden = warnings.length === 0;
+    dom.tasksWarnings.textContent = warnings.join(' · ');
+  }
+
+  function tasksAge(row) {
+    if (!isFiniteNum(row.age_days)) {
+      return 'undated';
+    }
+    return row.age_days === 1 ? '1 day' : row.age_days + ' days';
+  }
+
+  function tasksWhere(row) {
+    const places = Array.isArray(row.places) ? row.places.filter((place) => place && typeof place === 'object') : [];
+    if (places.length === 0) {
+      return '';
+    }
+    const first = places[0];
+    const host = typeof first.host === 'string' ? first.host : '';
+    const location = typeof first.location === 'string' ? first.location : '';
+    return [host, location].filter((part) => part).join(' ');
+  }
+
+  function tasksFold(key, label, fill) {
+    const open = tasksOpen[key] === true;
+    const block = createEl('div', 'tasks-fold');
+    const button = createEl('button', 'tasks-fold-button', (open ? 'Hide ' : 'Show ') + label);
+    button.type = 'button';
+    button.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const body = createEl('div', 'tasks-fold-body');
+    body.hidden = !open;
+    if (open) {
+      fill(body);
+    }
+    button.addEventListener('click', () => {
+      tasksOpen[key] = tasksOpen[key] !== true;
+      rememberTasksOpen();
+      const nowOpen = tasksOpen[key] === true;
+      button.textContent = (nowOpen ? 'Hide ' : 'Show ') + label;
+      button.setAttribute('aria-expanded', nowOpen ? 'true' : 'false');
+      body.hidden = !nowOpen;
+      if (nowOpen && !body.firstChild) {
+        fill(body);
+      }
+    });
+    block.appendChild(button);
+    block.appendChild(body);
+    return block;
+  }
+
+  function renderTasksRow(row) {
+    const card = createEl('article', 'tasks-row' + (row.stale ? ' is-stale' : '') + (row.silent ? ' is-silent' : ''));
+    const top = createEl('div', 'tasks-row-top');
+    const title = row.title || row.subject || row.branch || row.repo || 'Untitled';
+    if (row.kind === 'pr' && typeof row.url === 'string' && row.url.indexOf('https://github.com/') === 0) {
+      const link = createEl('a', 'tasks-link', title);
+      link.href = row.url;
+      link.rel = 'noreferrer';
+      top.appendChild(link);
+    } else {
+      top.appendChild(createEl('span', 'tasks-title', title));
+    }
+    top.appendChild(createEl('span', 'tasks-age', tasksAge(row)));
+    card.appendChild(top);
+
+    const tags = createEl('div', 'tasks-tags');
+    tags.appendChild(createEl('span', 'tasks-tag', TASKS_KIND[row.kind] || 'item'));
+    if (row.repo) {
+      tags.appendChild(createEl('span', '', row.repo));
+    }
+    if (row.project) {
+      tags.appendChild(createEl('span', '', row.project));
+    }
+    if (row.due) {
+      tags.appendChild(createEl('span', '', 'due ' + row.due));
+    }
+    if (row.overdue) {
+      tags.appendChild(createEl('span', 'tasks-stale', 'overdue'));
+    }
+    if (row.stale) {
+      tags.appendChild(createEl('span', 'tasks-stale', 'STALE'));
+    }
+    if (row.silent) {
+      tags.appendChild(createEl('span', 'tasks-silent', 'not reporting'));
+    }
+    card.appendChild(tags);
+
+    const meta = createEl('div', 'tasks-meta');
+    const where = tasksWhere(row);
+    if (where) {
+      meta.appendChild(createEl('span', '', where));
+    }
+    if (row.kind === 'branch' || row.kind === 'repo') {
+      const state = TASKS_STATE[row.state] || '';
+      const counts = [];
+      if (isFiniteNum(row.ahead) && row.ahead > 0) {
+        counts.push(row.ahead + ' ahead');
+      }
+      if (isFiniteNum(row.behind) && row.behind > 0) {
+        counts.push(row.behind + ' behind');
+      }
+      const detail = [state, counts.join(', ')].filter((part) => part).join(', ');
+      if (detail) {
+        meta.appendChild(createEl('span', '', detail));
+      }
+      if (row.counts_differ) {
+        meta.appendChild(createEl('span', '', 'counts differ by folder'));
+      }
+    }
+    if (row.kind === 'deploy' && isFiniteNum(row.behind)) {
+      meta.appendChild(createEl('span', '', row.behind + ' commits merged, not deployed'));
+    }
+    if (row.kind === 'pr') {
+      const reasons = Array.isArray(row.reasons) ? row.reasons.filter((reason) => typeof reason === 'string') : [];
+      const bits = [];
+      if (row.draft) {
+        bits.push('draft');
+      }
+      if (typeof row.checks === 'string' && row.checks) {
+        bits.push('checks ' + row.checks);
+      }
+      if (reasons.length) {
+        bits.push(reasons.join(', '));
+      }
+      if (bits.length) {
+        meta.appendChild(createEl('span', '', bits.join(' · ')));
+      }
+    }
+    if (row.kind === 'ledger' && row.group === 'working' && row.claim && typeof row.claim === 'object') {
+      const session = typeof row.claim.session === 'string' && row.claim.session ? row.claim.session : 'no session';
+      const age = isFiniteNum(row.claim.since)
+        ? formatAge(Math.max(0, (Date.now() / 1000) - row.claim.since))
+        : 'unknown time';
+      meta.appendChild(createEl('span', '',
+        (row.claim.host || 'unknown host') + ' · ' + session + ' · claimed ' + age));
+      if (typeof row.claim.note === 'string' && row.claim.note) {
+        meta.appendChild(createEl('span', '', row.claim.note));
+      }
+    }
+    if (meta.childNodes.length) {
+      card.appendChild(meta);
+    }
+
+    const places = Array.isArray(row.places) ? row.places : [];
+    if (places.length > 1 && typeof row.key === 'string') {
+      const extra = places.length - 1;
+      const where = 'also in ' + extra + (extra === 1 ? ' place' : ' places');
+      card.appendChild(tasksFold('also:' + row.key, where, (body) => {
+        const list = createEl('ul', 'tasks-places');
+        for (const place of places.slice(1)) {
+          if (!place || typeof place !== 'object') {
+            continue;
+          }
+          const text = [place.host, place.location].filter((part) => typeof part === 'string' && part).join(' ');
+          list.appendChild(createEl('li', '', text || 'another copy'));
+        }
+        body.appendChild(list);
+      }));
+    }
+    return card;
+  }
+
+  function renderTasksGroup(board, spec) {
+    const names = spec.with ? [spec.id, spec.with] : [spec.id];
+    const fresh = [];
+    const old = [];
+    for (const name of names) {
+      for (const row of tasksList(board, name)) {
+        if (row.old) {
+          old.push(row);
+        } else {
+          fresh.push(row);
+        }
+      }
+    }
+    const hidden = names.reduce((sum, name) => sum + tasksNotShown(board, name), 0);
+    if (fresh.length + old.length + hidden === 0) {
+      return null;
+    }
+    const section = createEl('section', 'tasks-group');
+    const count = names.reduce((sum, name) => sum + tasksCount(board, name), 0);
+    section.appendChild(createEl('h3', 'tasks-group-heading', spec.label + ' ' + count));
+    const rows = createEl('div', 'tasks-rows');
+    for (const row of fresh) {
+      rows.appendChild(renderTasksRow(row));
+    }
+    if (old.length) {
+      const word = old.length === 1 ? '1 old item' : old.length + ' old items';
+      rows.appendChild(tasksFold('old:' + spec.id, word, (body) => {
+        for (const row of old) {
+          body.appendChild(renderTasksRow(row));
+        }
+      }));
+    }
+    if (hidden) {
+      rows.appendChild(createEl('p', 'tasks-meta', hidden + ' not shown'));
+    }
+    section.appendChild(rows);
+    return section;
+  }
+
+  function renderTasks(board) {
+    if (!dom.tasksGroups) {
+      return;
+    }
+    dom.tasksKeyForm.hidden = true;
+    dom.tasksForget.hidden = !readTasksKey();
+    tasksHeader(board);
+    tasksScanLine(board);
+    clearNode(dom.tasksGroups);
+    let shown = 0;
+    for (const spec of TASKS_GROUPS) {
+      const section = renderTasksGroup(board, spec);
+      if (section) {
+        dom.tasksGroups.appendChild(section);
+        shown += 1;
+      }
+    }
+    if (shown === 0) {
+      dom.tasksGroups.appendChild(createEl('p', 'empty-state', 'Nothing is waiting on you.'));
+    }
+  }
+
+  async function fetchWaiting() {
+    if (!dom.tasksPanel || tasksInFlight || tasksStopped) {
+      return;
+    }
+    const key = readTasksKey();
+    if (!key) {
+      showTasksKeyForm('Enter the read key to see your tasks.');
+      return;
+    }
+    tasksInFlight = true;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const resp = await fetch('/api/waiting', {
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'Authorization': 'Bearer ' + key }
+      });
+      if (resp.status === 401) {
+        tasksStopped = true;
+        clearTasksKey();
+        showTasksKeyForm('That key was not accepted. Enter it again.');
+        return;
+      }
+      if (resp.status === 503) {
+        // Not set up: say so, keep the 30 s refresh, and leave any rows on screen.
+        tasksMessage('Board not set up');
+        return;
+      }
+      if (!resp.ok) {
+        throw new Error('HTTP ' + resp.status);
+      }
+      const board = await resp.json();
+      if (!board || typeof board !== 'object') {
+        throw new Error('Invalid JSON payload');
+      }
+      renderTasks(board);
+    } catch (_err) {
+      // The panel only. Last rows stay, and the page-wide banner is untouched.
+      tasksMessage('Waiting board unavailable');
+    } finally {
+      window.clearTimeout(timeoutId);
+      tasksInFlight = false;
+    }
+  }
+
+  function saveTasksKey(event) {
+    event.preventDefault();
+    const value = dom.tasksKey.value.trim();
+    if (!value) {
+      return;
+    }
+    try {
+      storeTasksKey(value);
+    } catch (_err) {
+      tasksMessage('This browser will not store the key.');
+      return;
+    }
+    dom.tasksKey.value = '';
+    tasksStopped = false;
+    fetchWaiting();
+  }
+
+  function forgetTasksKey() {
+    clearTasksKey();
+    tasksStopped = false;
+    showTasksKeyForm('Enter the read key to see your tasks.');
+  }
+
   function renderAll(data) {
     renderWeekly(data);
     try {
@@ -1310,8 +1763,17 @@
     }
   }
 
+  if (dom.tasksKeyForm) {
+    dom.tasksKeyForm.addEventListener('submit', saveTasksKey);
+  }
+  if (dom.tasksForget) {
+    dom.tasksForget.addEventListener('click', forgetTasksKey);
+  }
+
   fitHeroPct();
   fetchSummary();
+  fetchWaiting();
   window.setInterval(fetchSummary, POLL_MS);
+  window.setInterval(fetchWaiting, POLL_MS);
   window.setInterval(updateRefreshTicker, TICK_MS);
 })();

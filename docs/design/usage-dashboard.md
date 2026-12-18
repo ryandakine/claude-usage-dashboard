@@ -309,7 +309,7 @@ When no host has reported yet: `weekly.pct` is `null`, `zone` is `"unknown"`, li
 - `/api/summary` and the page are readable by every device on the tailnet; project names can be hidden per collector with `hide_projects`.
 - Collector payloads never contain message text, thinking, tool input, file contents or full paths (only the basename of the working directory). Tests enforce it with canaries (T11).
 - The raw token lives only in each collector's 0600 token file and is printed once at server install; the server keeps its hash in a `0600 root:root` file handed to the service through `LoadCredential`.
-- Repo hygiene is a test, not a habit: T25 scans tracked files for tailnet addresses (`100.x.y.z`, `fd7a:115c:a1e0:`), `*.ts.net` host names, `/home/<user>` paths and anything shaped like a token.
+- Repo hygiene is a test, not a habit: T25 scans tracked files for tailnet addresses (`100.x.y.z` and the Tailscale IPv6 prefix), `*.ts.net` host names, `/home/<user>` paths and anything shaped like a token.
 - The collector never calls any Anthropic endpoint and never reads OAuth credentials or `~/.claude.json`.
 
 ## 7. Failure behavior

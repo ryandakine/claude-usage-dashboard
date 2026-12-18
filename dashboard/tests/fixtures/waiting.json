@@ -1,0 +1,371 @@
+{
+  "generated_at": 1765850000,
+  "stale_days": 14,
+  "old_days": 120,
+  "groups": {
+    "working": [
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "ledger",
+        "key": "a100000000000001",
+        "group": "working",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "lkind": "commitment",
+        "title": "claim work <script>alert(1)</script>",
+        "project": "example-app",
+        "claim": {
+          "host": "laptop",
+          "session": "a1b2c3d4",
+          "since": 1765842800,
+          "note": "writing the page"
+        }
+      }
+    ],
+    "needs-you": [
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "ledger",
+        "key": "a100000000000002",
+        "group": "needs-you",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "lkind": "ask",
+        "title": "please review",
+        "project": "example-app",
+        "due": "2026-12-20",
+        "overdue": true
+      }
+    ],
+    "ready": [
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "pr",
+        "key": "a100000000000003",
+        "group": "ready",
+        "repo": "dashboard",
+        "owner": "example",
+        "number": 12,
+        "url": "https://github.com/example/dashboard/pull/12",
+        "title": "fix the meter",
+        "draft": false,
+        "checks": "pass",
+        "reasons": [
+          "author"
+        ]
+      },
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/site-prod"
+          }
+        ],
+        "kind": "deploy",
+        "key": "a100000000000004",
+        "group": "ready",
+        "repo": "site",
+        "behind": 4,
+        "location": "~/site-prod"
+      }
+    ],
+    "blocked": [
+      {
+        "since": 1764122000,
+        "age_days": 20,
+        "stale": true,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "pr",
+        "key": "a100000000000005",
+        "group": "blocked",
+        "repo": "dashboard",
+        "owner": "example",
+        "number": 3,
+        "url": "https://github.com/example/dashboard/pull/3",
+        "title": "draft notes",
+        "draft": true,
+        "checks": "fail",
+        "reasons": [
+          "author"
+        ]
+      }
+    ],
+    "look": [
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/dashboard"
+          },
+          {
+            "host": "other",
+            "location": "~/checkout"
+          }
+        ],
+        "kind": "branch",
+        "key": "a100000000000006",
+        "group": "look",
+        "repo": "dashboard",
+        "branch": "feat/x",
+        "state": "diverged",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ahead": 2,
+        "behind": 4,
+        "subject": "split the panel",
+        "counts_differ": true
+      },
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/scratch"
+          }
+        ],
+        "kind": "repo",
+        "key": "a100000000000007",
+        "group": "look",
+        "repo": "scratch",
+        "state": "no-remote",
+        "location": "~/scratch"
+      }
+    ],
+    "needs-work": [
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "ledger",
+        "key": "a100000000000008",
+        "group": "needs-work",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "lkind": "ask",
+        "title": "loose end",
+        "project": "example-app"
+      }
+    ],
+    "ideas": [
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "ledger",
+        "key": "a100000000000009",
+        "group": "ideas",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+        "lkind": "ask",
+        "title": "IDEA: tune it",
+        "project": "example-app"
+      }
+    ],
+    "later": [
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "ledger",
+        "key": "a10000000000000a",
+        "group": "later",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+        "lkind": "ask",
+        "title": "soon",
+        "project": "example-app"
+      },
+      {
+        "since": 1748570000,
+        "age_days": 200,
+        "stale": true,
+        "old": true,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "ledger",
+        "key": "a10000000000000b",
+        "group": "later",
+        "rank": 1,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FB0",
+        "lkind": "ask",
+        "title": "ancient note",
+        "project": "example-app"
+      }
+    ],
+    "done-ish": [
+      {
+        "since": 1765590800,
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false,
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/example"
+          }
+        ],
+        "kind": "ledger",
+        "key": "a10000000000000c",
+        "group": "done-ish",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+        "lkind": "ask",
+        "title": "probably done",
+        "project": "example-app"
+      }
+    ]
+  },
+  "not_shown": {
+    "working": 0,
+    "needs-you": 0,
+    "ready": 0,
+    "blocked": 0,
+    "look": 0,
+    "needs-work": 0,
+    "ideas": 0,
+    "later": 0,
+    "done-ish": 0,
+    "errors": 0
+  },
+  "hosts": [
+    {
+      "name": "laptop",
+      "received_at": 1765850000,
+      "scanned_at": 1765850000,
+      "silent": false,
+      "sources": {
+        "github": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "truncated": false
+        },
+        "repos": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "scanned": 1,
+          "total": 1,
+          "skipped": 0
+        },
+        "deploys": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null
+        },
+        "flagged": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null
+        },
+        "ledger": {
+          "state": "failed",
+          "last_ok": 1765763600,
+          "reason": "exit",
+          "counts": {
+            "working": 1,
+            "needs-you": 1,
+            "needs-work": 1,
+            "ideas": 1,
+            "later": 2,
+            "done-ish": 1
+          },
+          "stale_later": 1,
+          "bad_claims": 0
+        }
+      }
+    }
+  ],
+  "counts": {
+    "working": 1,
+    "needs-you": 1,
+    "ready": 2,
+    "blocked": 1,
+    "look": 2,
+    "needs-work": 1,
+    "ideas": 1,
+    "later": 2,
+    "done-ish": 1
+  },
+  "ledger_host": "laptop"
+}

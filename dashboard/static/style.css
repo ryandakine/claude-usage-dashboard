@@ -1124,6 +1124,206 @@ body.zone-stop .weekly-panel {
   font-size: 1rem;
 }
 
+/* Your tasks. Last in the document, so it is last in the one-column layout
+   (phone included). On the wide grid it takes a new row under every existing
+   panel, so the Claude panels and Other accounts stay where they are. */
+.tasks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tasks-forget,
+.tasks-key-save,
+.tasks-fold-button {
+  font: inherit;
+  font-weight: 800;
+  color: var(--text-primary);
+  background-color: var(--panel-raised);
+  border: 2px solid #8d86a8;
+  border-radius: 10px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.tasks-key-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.tasks-key-label {
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.tasks-key {
+  font: inherit;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  background-color: var(--panel-inset);
+  border: 2px solid #8d86a8;
+  border-radius: 10px;
+  padding: 6px 12px;
+  min-width: min(100%, 280px);
+}
+
+.tasks-status,
+.tasks-counts,
+.tasks-scans {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.tasks-counts,
+.tasks-scans {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tasks-warnings {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background-color: var(--warn-bg);
+  border: 2px solid var(--warn-border);
+  color: var(--warn-fg);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.tasks-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tasks-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tasks-group-heading {
+  margin: 0;
+  font-size: 1.15rem;
+  color: var(--text-primary);
+}
+
+.tasks-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tasks-row {
+  background-color: var(--panel-raised);
+  border: 2px solid #352b54;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tasks-row.is-stale {
+  border-style: dashed;
+  border-color: var(--stale-fg);
+}
+
+.tasks-row.is-silent {
+  border-style: dashed;
+  border-color: #8d86a8;
+}
+
+.tasks-row-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+
+.tasks-title {
+  font-weight: 800;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.tasks-link {
+  color: #9ae7ff;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.tasks-link:focus-visible,
+.tasks-forget:focus-visible,
+.tasks-key-save:focus-visible,
+.tasks-fold-button:focus-visible,
+.tasks-key:focus-visible {
+  outline: 3px solid #ffe066;
+  outline-offset: 2px;
+}
+
+.tasks-age {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.tasks-tags,
+.tasks-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.tasks-tag,
+.tasks-stale,
+.tasks-silent {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 6px;
+  font-weight: 800;
+  color: var(--text-on-bright);
+}
+
+.tasks-tag {
+  background-color: #3c3261;
+  color: var(--text-primary);
+  border: 1px solid #8d86a8;
+}
+
+.tasks-stale {
+  background-color: var(--stale-bg);
+  color: var(--stale-fg);
+  border: 2px dashed var(--stale-fg);
+}
+
+.tasks-silent {
+  background-color: #2a1804;
+  color: #ffebc7;
+  border: 1px solid #ff9f1c;
+}
+
+.tasks-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tasks-places {
+  margin: 0;
+  padding-left: 22px;
+  color: var(--text-secondary);
+}
+
 /* Wide desktop, while other accounts are shown (the page script sets
    body.has-accounts): the existing panels stay one column at the width
    they have in the 1440px shell (1440 minus 2 x 32px padding = 1376px),
@@ -1158,6 +1358,13 @@ body.zone-stop .weekly-panel {
 
   body.has-accounts .accounts-panel .panel-header {
     margin-bottom: 8px;
+  }
+
+  /* A new row after the six always-shown Claude sections and the accounts
+     column, so neither of those moves. Warnings, when shown, stay in column 1. */
+  body.has-accounts .tasks-panel {
+    grid-column: 1 / -1;
+    grid-row: 8;
   }
 }
 

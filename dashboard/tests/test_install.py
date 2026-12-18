@@ -20,10 +20,12 @@ def test_t24_frontend_safe(relative):
 
 
 def test_t25_repo_hygiene():
-    tracked=subprocess.check_output(['git','ls-files','-z','dashboard/'],cwd=ROOT).decode().split('\0')
+    tracked=subprocess.check_output(['git','ls-files','-z','dashboard/','docs/design/'],cwd=ROOT).decode().split('\0')
     paths={ROOT/name for name in tracked if name}
     # Also scan pending files: sandboxed builds may be unable to stage them.
-    paths.update(p for p in DASH.rglob('*') if p.suffix in ('.py','.js','.json','.md','.sh','.service','.timer','.css','.html'))
+    suffixes=('.py','.js','.json','.md','.sh','.service','.timer','.css','.html')
+    paths.update(p for p in DASH.rglob('*') if p.suffix in suffixes)
+    paths.update(p for p in (ROOT/'docs/design').rglob('*') if p.suffix in suffixes)
     patterns=[r'\b100(?:\.\d{1,3}){3}\b',r'fd7a:'+'115c:'+r'a1e0:',r'\b[\w-]+\.ts\.net\b',
               '/'+'home'+r'/[A-Za-z0-9_-]+',r'\bsk-ant-[A-Za-z0-9_-]{16,}',r'\bgh[pousr]_[A-Za-z0-9]{20,}']
     for path in paths:
@@ -43,7 +45,9 @@ def test_installer_dry_run(tmp_path,part,extra,uninstall):
     assert part in result.stdout
     assert set(tmp_path.rglob('*'))==before
     if part=='server': assert 'tailscale serve' in result.stdout
-    if part=='collector': assert 'systemctl --user' in result.stdout
+    if part=='collector':
+        assert 'systemctl --user' in result.stdout
+        assert 'usage-waiting.timer' in result.stdout and 'usage-waiting.service' in result.stdout
 
 
 def test_units():
@@ -58,3 +62,21 @@ def test_units():
         assert setting in collector
     timer=(DASH/'systemd/usage-collector.timer').read_text()
     assert 'OnCalendar=*:0/2' in timer and 'Persistent=true' in timer
+    waiting=(DASH/'systemd/usage-waiting.service').read_text()
+    for setting in ('Type=oneshot','Nice=10','IOSchedulingClass=idle','TimeoutStartSec=3min'):
+        assert setting in waiting
+    assert 'waiting.py' in waiting
+    waiting_timer=(DASH/'systemd/usage-waiting.timer').read_text()
+    assert 'OnUnitActiveSec=300' in waiting_timer and 'Persistent=true' in waiting_timer
+
+
+def test_t24_waiting_key_stays_on_its_request():
+    """The read key is a header on /api/waiting only, never part of a URL (W19)."""
+    text=(DASH/'static/app.js').read_text()
+    assert "headers: { 'Authorization': 'Bearer ' + key }" in text
+    assert text.count('Authorization') == 1
+    assert 'api/waiting' in text
+    for line in text.splitlines():
+        if 'Authorization' in line or 'TASKS_KEY_NAME' in line or 'tasksKey' in line:
+            assert '://' not in line and 'search' not in line and 'location' not in line
+    assert "fetch('/api/summary'" in text and 'Authorization' not in text.split("fetch('/api/summary'", 1)[1].split('});', 1)[0]
