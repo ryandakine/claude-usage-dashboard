@@ -57,12 +57,16 @@ plans = {
         'copy collector, core and readout to ~/.local/share/usage-dashboard',
         'write collector config; read token from stdin into 0600 token file',
         'install user collector service and timer',
+        'install user units usage-waiting.service and usage-waiting.timer',
+        'install user units usage-waiting-nudge.service and usage-waiting-nudge.timer (not enabled; the owner enables the nudge)',
         'run collector.py --dry-run; print payload size and model list',
         'systemctl --user daemon-reload; systemctl --user enable --now usage-collector.timer'],
     ('collector',True): [
         'systemctl --user disable --now usage-collector.timer; systemctl --user stop usage-collector.service',
+        'systemctl --user disable --now usage-waiting.timer; systemctl --user stop usage-waiting.service',
+        'systemctl --user disable --now usage-waiting-nudge.timer; systemctl --user stop usage-waiting-nudge.service',
         'remove managed user units; systemctl --user daemon-reload',
-        'remove installed collector runtime; retain config, token and state'],
+        'remove installed collector runtime; retain config, token, nudge config and state'],
     ('cinnamon',False): [
         'symlink applet into ~/.local/share/cinnamon/applets/',
         'gsettings get org.cinnamon enabled-applets and next-applet-id',
@@ -116,7 +120,7 @@ def atomic_json(path, value, mode=0o600):
 
 def copy_runtime(target, server=False):
     target.mkdir(parents=True,exist_ok=True)
-    for name in ('usage_core.py','collector.py','readout.py','accounts.py') + (('server.py','README.md') if server else ()):
+    for name in ('usage_core.py','collector.py','readout.py','accounts.py','waiting.py','waiting_nudge.py') + (('server.py','waiting_board.py','README.md') if server else ()):
         shutil.copyfile(source/name,target/name)
         (target/name).chmod(0o644)
     if server:
@@ -165,10 +169,18 @@ if part == 'server':
         print(f'https://{name}:{port}')
 elif part == 'collector':
     service=user_units/'usage-collector.service'; timer=user_units/'usage-collector.timer'
+    waiting_service=user_units/'usage-waiting.service'; waiting_timer=user_units/'usage-waiting.timer'
+    nudge_service=user_units/'usage-waiting-nudge.service'; nudge_timer=user_units/'usage-waiting-nudge.timer'
     if args.action:
         remove_unit('usage-collector.timer',('disable','--now'),user=True)
         remove_unit('usage-collector.service',('stop',),user=True)
+        remove_unit('usage-waiting.timer',('disable','--now'),user=True)
+        remove_unit('usage-waiting.service',('stop',),user=True)
+        remove_unit('usage-waiting-nudge.timer',('disable','--now'),user=True)
+        remove_unit('usage-waiting-nudge.service',('stop',),user=True)
         service.unlink(missing_ok=True); timer.unlink(missing_ok=True)
+        waiting_service.unlink(missing_ok=True); waiting_timer.unlink(missing_ok=True)
+        nudge_service.unlink(missing_ok=True); nudge_timer.unlink(missing_ok=True)
         run('systemctl','--user','daemon-reload')
         if user_code.exists(): shutil.rmtree(user_code)
         print('Collector removed; config, token and state retained.')
@@ -189,7 +201,9 @@ elif part == 'collector':
         os.replace(temp,token_path)
         atomic_json(config_path,cfg)
         user_units.mkdir(parents=True,exist_ok=True)
-        for name in ('usage-collector.service','usage-collector.timer'):
+        for name in ('usage-collector.service','usage-collector.timer',
+                     'usage-waiting.service','usage-waiting.timer',
+                     'usage-waiting-nudge.service','usage-waiting-nudge.timer'):
             shutil.copyfile(source/'systemd'/name,user_units/name)
         result=run(sys.executable,str(user_code/'collector.py'),'--dry-run',capture=True)
         payload=json.loads(result.stdout)

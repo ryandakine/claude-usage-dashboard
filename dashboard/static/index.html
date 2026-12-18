@@ -117,6 +117,27 @@
         </div>
         <ul id="warnings-list" class="warnings-list"></ul>
       </section>
+
+      <section id="tasks-panel" class="panel tasks-panel" aria-labelledby="tasks-heading">
+        <div class="panel-header">
+          <h2 id="tasks-heading">Your tasks</h2>
+          <button type="button" id="tasks-forget" class="tasks-forget" hidden>Forget key</button>
+        </div>
+        <form id="tasks-key-form" class="tasks-key-form" hidden>
+          <label class="tasks-key-label" for="tasks-key">Read key</label>
+          <input id="tasks-key" class="tasks-key" type="password" autocomplete="current-password" spellcheck="false">
+          <button type="submit" class="tasks-key-save">Save key</button>
+        </form>
+        <section id="tasks-next" class="tasks-next" aria-labelledby="tasks-next-heading" hidden>
+          <h3 id="tasks-next-heading" class="tasks-group-heading">Do next</h3>
+          <ol id="tasks-next-list" class="tasks-next-list"></ol>
+        </section>
+        <p id="tasks-status" class="tasks-status" role="status">Loading your tasks</p>
+        <p id="tasks-counts" class="tasks-counts" hidden></p>
+        <p id="tasks-scans" class="tasks-scans" hidden></p>
+        <p id="tasks-warnings" class="tasks-warnings" hidden></p>
+        <div id="tasks-groups" class="tasks-groups"></div>
+      </section>
     </main>
   </div>
 </body>

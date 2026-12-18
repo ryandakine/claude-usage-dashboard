@@ -13,8 +13,10 @@ import time
 
 try:
     from . import usage_core as core
+    from . import waiting_board as board
 except ImportError:
     import usage_core as core
+    import waiting_board as board
 
 CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
 
@@ -32,6 +34,8 @@ class Store:
             raise ValueError('hosts must be a list')
         if not isinstance(config.get('token_sha256'), str) or not core.re.fullmatch('[0-9a-f]{64}',config['token_sha256']):
             raise ValueError('token_sha256 must be a SHA256 hex digest')
+        # A missing or malformed read key fails closed for GET /api/waiting only
+        # (W19); the rest of the server runs. Checked per request, not here.
         if type(self.config['stale_minutes']) not in (int,float) or not 0 < self.config['stale_minutes'] < 100000:
             raise ValueError('invalid stale_minutes')
         self.clock = clock; self.lock = threading.Lock()
@@ -45,6 +49,7 @@ class Store:
                 CREATE TABLE IF NOT EXISTS snapshots(host TEXT PRIMARY KEY, received_at REAL, payload_json TEXT);
                 CREATE TABLE IF NOT EXISTS meter_readings(ts REAL, host TEXT, pct_7d REAL, pct_5h REAL,
                     resets_at REAL, PRIMARY KEY(ts,host));
+                CREATE TABLE IF NOT EXISTS waiting(host TEXT PRIMARY KEY, received_at REAL, payload_json TEXT);
             ''')
 
     def close(self):
@@ -147,6 +152,26 @@ class Store:
             sessions_now=sorted(sessions,key=lambda r:(-r['cost'],r['host'],r['id']))[:10],hosts=hosts,
             warnings=warnings,accounts=accounts)
 
+    def ingest_waiting(self, payload):
+        """Store one host's board payload, keeping a failed source's last good items."""
+        now = self.clock()
+        with self.lock, self.db:
+            row = self.db.execute('SELECT payload_json FROM waiting WHERE host=?', (payload['host'],)).fetchone()
+            previous = json.loads(row['payload_json']) if row else None
+            stored = board.merge_sources(previous, payload)
+            self.db.execute('INSERT OR REPLACE INTO waiting VALUES (?,?,?)',
+                            (payload['host'], now, json.dumps(stored, allow_nan=False)))
+
+    def waiting(self):
+        """The body of GET /api/waiting: at most 8 hosts, merged and trimmed to 1 MiB."""
+        now = self.clock()
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT received_at, payload_json FROM waiting ORDER BY received_at DESC LIMIT ?',
+                (board.MAX_HOSTS,)).fetchall()
+        stored = [(row['received_at'], json.loads(row['payload_json'])) for row in rows]
+        return board.render(stored, now)
+
 
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -169,11 +194,32 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _bearer_matches(self, expected):
+        auth = self.headers.get('Authorization', '')
+        if not auth.startswith('Bearer ') or not expected:
+            return False
+        digest = hashlib.sha256(auth[7:].encode()).hexdigest()
+        return hmac.compare_digest(digest, expected)
+
     def do_GET(self):
         if self.path == '/healthz':
             return self.reply(200, {'ok':True})
         if self.path == '/api/summary':
             return self.reply(200, self.server.store.summary())
+        if self.path == '/api/waiting':
+            # Ledger text is personal, so this one endpoint checks a read key
+            # (W19). Anything else about the key fails closed with 503; a wrong
+            # or missing key is 401. No other endpoint looks at the header.
+            configured = self.server.store.config.get('read_key_sha256')
+            if not isinstance(configured, str) or not core.re.fullmatch('[0-9a-f]{64}', configured):
+                return self.reply(503, {'error': 'board not set up'})
+            if not self._bearer_matches(configured):
+                return self.reply(401, {'error': 'unauthorized'})
+            try:
+                body = self.server.store.waiting()
+            except Exception:
+                return self.reply(500, {'error': 'unavailable'})
+            return self.reply(200, body)
         paths = {'/':'index.html','/static/index.html':'index.html','/static/app.js':'app.js','/static/style.css':'style.css'}
         name = paths.get(self.path)
         if name:
@@ -189,33 +235,51 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         self.reply(404, {'error':'not found'})
 
-    def do_POST(self):
-        if self.path != '/api/ingest':
-            return self.reply(404, {'error':'not found'})
-        auth = self.headers.get('Authorization','')
-        if not auth.startswith('Bearer ') or not hmac.compare_digest(
-                hashlib.sha256(auth[7:].encode()).hexdigest(), self.server.store.config['token_sha256']):
-            return self.reply(401, {'error':'unauthorized'})
+    def _read_body(self):
+        """The raw request body, or None when it was already refused.
+
+        Raises ValueError on a malformed request. A body over 256 KiB is
+        answered here with 413.
+        """
         if self.headers.get_content_type() != 'application/json':
-            return self.reply(415, {'error':'application/json required'})
+            self.reply(415, {'error': 'application/json required'})
+            return None
+        if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
+            raise ValueError('Content-Length required')
+        length = int(self.headers['Content-Length'])
+        if length < 0:
+            raise ValueError('invalid length')
+        if length > 256 * 1024:
+            self.reply(413, {'error': 'body too large'})
+            return None
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ValueError('incomplete body')
+        return raw
+
+    def do_POST(self):
+        if self.path not in ('/api/ingest', '/api/waiting/ingest'):
+            return self.reply(404, {'error':'not found'})
+        if not self._bearer_matches(self.server.store.config['token_sha256']):
+            return self.reply(401, {'error':'unauthorized'})
         try:
-            if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
-                raise ValueError('Content-Length required')
-            length = int(self.headers['Content-Length'])
-            if length < 0:
-                raise ValueError('invalid length')
-            if length > 256*1024:
-                return self.reply(413, {'error':'body too large'})
-            raw = self.rfile.read(length)
-            if len(raw) != length:
-                raise ValueError('incomplete body')
+            raw = self._read_body()
+            if raw is None:
+                return
             payload = json.loads(raw)
-            core.validate_snapshot(payload, self.server.store.clock())
+            if self.path == '/api/waiting/ingest':
+                core.validate_board(payload, self.server.store.clock())
+            else:
+                core.validate_snapshot(payload, self.server.store.clock())
             if payload['host'] not in self.server.store.config['hosts']:
                 return self.reply(403, {'error':'host not allowed'})
-        except (ValueError, TypeError, KeyError, RecursionError, OverflowError, TimeoutError):
+        except (ValueError, TypeError, KeyError, RecursionError, OverflowError, TimeoutError,
+                json.JSONDecodeError):
             return self.reply(400, {'error':'invalid snapshot'})
-        self.server.store.ingest(payload)
+        if self.path == '/api/waiting/ingest':
+            self.server.store.ingest_waiting(payload)
+        else:
+            self.server.store.ingest(payload)
         self.reply(200, {'ok':True})
 
 
