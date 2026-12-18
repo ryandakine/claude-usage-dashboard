@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import pytest
 from dashboard import collector
 from dashboard.tests.test_install import DASH
@@ -62,7 +63,8 @@ def test_f11_collector_reinstall(sandbox):
         # The installed collector imports accounts.py, so the installer has to copy it too.
         # The task-board scanner unit runs waiting.py from the same folder (plan section 6, step 2).
         installed=sandbox/'.local/share/usage-dashboard'
-        assert {p.name for p in installed.glob('*.py')}=={'usage_core.py','collector.py','readout.py','accounts.py','waiting.py'}
+        assert {p.name for p in installed.glob('*.py')}=={'usage_core.py','collector.py','readout.py','accounts.py','waiting.py',
+                                                         'waiting_nudge.py'}
 
 
 LAYOUT=['panel1:right:0:systray@cinnamon.org:3','panel1:right:1:xapp-status@cinnamon.org:4',
@@ -123,19 +125,29 @@ def test_f13_partial_uninstall(sandbox, monkeypatch, part, mode):
     else:
         units=[sandbox/'.config/systemd/user'/name for name in (
             'usage-collector.service','usage-collector.timer',
-            'usage-waiting.service','usage-waiting.timer')]
+            'usage-waiting.service','usage-waiting.timer',
+            'usage-waiting-nudge.service','usage-waiting-nudge.timer')]
         runtime=sandbox/'.local/share/usage-dashboard'
     for unit in units:
         unit.parent.mkdir(parents=True,exist_ok=True); unit.write_text('synthetic unit')
     runtime.mkdir(parents=True); (runtime/'collector.py').write_text('synthetic runtime')
     retained=sandbox/'.config/usage-dashboard/collector.json'
     retained.parent.mkdir(parents=True,exist_ok=True); retained.write_text('{}')
+    # The nudge's private config and state stay too (improvements plan 4.3).
+    kept=[sandbox/'.config/usage-dashboard/nudge.json',sandbox/'.local/state/usage-dashboard/nudge.json']
+    for path in kept:
+        path.parent.mkdir(parents=True,exist_ok=True); path.write_text('{}')
     result=install(part,'uninstall')
     if mode=='missing':
         assert result.returncode==0,result.stderr
         assert all(not u.exists() for u in units)
         assert not runtime.exists()
         assert retained.read_text()=='{}'
+        assert all(path.read_text()=='{}' for path in kept)
+        if part=='collector':
+            # An owner who enabled the nudge gets it switched off before its units go.
+            commands=[json.loads(s) for s in (sandbox/'commands').read_text().splitlines()]
+            assert ['systemctl','--user','disable','--now','usage-waiting-nudge.timer'] in commands
         again=install(part,'uninstall')
         assert again.returncode==0,again.stderr
     else:
@@ -152,3 +164,38 @@ def test_f13_existing_serve_failure(sandbox, monkeypatch):
     assert result.returncode!=0
     assert 'serve removal failed' in result.stderr
     assert runtime.exists()
+
+
+def test_19_nudge_installed_runs_dry_and_is_not_enabled(sandbox):
+    """Improvements plan test 19: the collector part ships the nudge, never switched on."""
+    from dashboard.tests.test_waiting_nudge import FakeBoard, KEY, ledger, nxt, response
+    result=install('collector','--server','https://example.invalid','--host','host-0')
+    assert result.returncode==0,result.stderr
+    units=sandbox/'.config/systemd/user'
+    for name in ('usage-waiting-nudge.service','usage-waiting-nudge.timer'):
+        assert (units/name).read_text()==(DASH/'systemd'/name).read_text()
+    commands=[json.loads(s) for s in (sandbox/'commands').read_text().splitlines()]
+    assert ['systemctl','--user','enable','--now','usage-collector.timer'] in commands
+    assert not any('nudge' in arg for command in commands for arg in command)
+    board=FakeBoard()
+    try:
+        board.serve(response([ledger('l1',overdue=True,due='2026-12-10')],[nxt('l1','overdue')]))
+        key=sandbox/'.config/usage-dashboard/read-key'
+        key.write_text(KEY+'\n'); key.chmod(0o600)
+        config=sandbox/'.config/usage-dashboard/nudge.json'
+        # A root-owned system program passes the real notifier checks from / down;
+        # a dry run never runs it.
+        config.write_text(json.dumps({'server':board.url,'read_key_file':str(key),
+                                      'notify_command':'/usr/bin/true'}))
+        config.chmod(0o600)
+        installed=sandbox/'.local/share/usage-dashboard/waiting_nudge.py'
+        dry=subprocess.run([sys.executable,str(installed),'--dry-run'],text=True,capture_output=True,
+                           timeout=30,env=dict(os.environ,HOME=str(sandbox)))
+        assert dry.returncode==0,dry.stderr
+        assert dry.stdout=='Task board: 1 waiting on you, 1 overdue.\n- overdue since 2026-12-10\n'
+        assert [path for path,_ in board.requests]==['/api/waiting']
+        assert board.requests[0][1]['Authorization']=='Bearer '+KEY
+        assert KEY not in dry.stdout+dry.stderr
+        assert not (sandbox/'.local/state/usage-dashboard').exists()
+    finally:
+        board.close()
