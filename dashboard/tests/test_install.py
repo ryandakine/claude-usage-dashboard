@@ -67,7 +67,11 @@ def test_units():
         assert setting in waiting
     assert 'waiting.py' in waiting
     waiting_timer=(DASH/'systemd/usage-waiting.timer').read_text()
-    assert 'OnUnitActiveSec=300' in waiting_timer and 'Persistent=true' in waiting_timer
+    # A clock schedule, like the collector's. OnUnitActiveSec= alone never fires
+    # when the service has not run yet (rollout step 4 runs --dry-run by hand,
+    # not through the service), so the board would never update.
+    assert 'OnCalendar=*:0/5' in waiting_timer and 'Persistent=true' in waiting_timer
+    assert 'OnUnitActiveSec' not in waiting_timer
 
 
 def test_t24_waiting_key_stays_on_its_request():

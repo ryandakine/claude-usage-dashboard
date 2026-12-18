@@ -6,14 +6,15 @@ still has every row the browser check looks for.
 import json
 from pathlib import Path
 
-from dashboard.tests.serve_waiting_page import FIXTURES, board, write_fixture
+from dashboard.tests.serve_waiting_page import FIXTURES, board
 
 
 def test_waiting_fixture_has_every_check():
-    path = FIXTURES / 'waiting.json'
-    write_fixture(path)
-    body = json.loads(path.read_text())
-    assert body == json.loads(json.dumps(board()))
+    # Read the committed file; never rewrite it here. It must equal what the
+    # real server code builds from the synthetic payloads (regenerate it with
+    # serve_waiting_page.write_fixture when payloads() changes).
+    body = json.loads((FIXTURES / 'waiting.json').read_text())
+    assert body == board()
     groups = body['groups']
     assert list(groups) == ['working', 'needs-you', 'ready', 'blocked', 'look',
                             'needs-work', 'ideas', 'later', 'done-ish']
@@ -23,8 +24,10 @@ def test_waiting_fixture_has_every_check():
     # Ledger rows fold by the ledger's own stale mark; the server always sends
     # old=False for them (W18), so the fixture must too or the page check lies.
     assert any(row['stale'] and not row['old'] for row in groups['later'])
+    assert any(row['old'] for rows in groups.values() for row in rows if row['kind'] != 'ledger')
+    assert any(row.get('claim') for row in groups['working'])
     assert not any(row['old'] for rows in groups.values() for row in rows if row['kind'] == 'ledger')
     assert any(len(row['places']) > 1 for row in groups['look'])
-    assert body['hosts'][0]['sources']['ledger']['state'] == 'failed'
+    assert {host['name']: host['sources']['ledger']['state'] for host in body['hosts']}['laptop'] == 'failed'
     assert 'github.com/example/' in json.dumps(body)
     assert '/home/' not in json.dumps(body)

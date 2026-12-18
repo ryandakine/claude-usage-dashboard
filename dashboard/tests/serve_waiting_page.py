@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from dashboard import server  # noqa: E402
+from dashboard import usage_core as core  # noqa: E402
+from dashboard import waiting_board  # noqa: E402
 
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
@@ -31,80 +33,81 @@ def source(state='ok', last_ok=NOW, reason=None, **extra):
     return dict(state=state, last_ok=last_ok, reason=reason, **extra)
 
 
-def place(host, location):
-    return {'host': host, 'location': location}
+def sources(ledger):
+    return {'github': source(truncated=False), 'repos': source(scanned=1, total=1, skipped=0),
+            'deploys': source(), 'flagged': source(), 'ledger': ledger}
 
 
-def row(**over):
-    item = dict(since=NOW - 3 * DAY, age_days=3, stale=False, old=False, silent=False, places=[place('laptop', '~/example')])
-    item.update(over)
-    return item
+def ledger_row(key, group, rank, ulid, title, lkind='ask', since=NOW - 3 * DAY, stale=False, **extra):
+    return dict(kind='ledger', key=key, group=group, rank=rank, id=ulid, lkind=lkind, since=since,
+                overdue=False, stale=stale, title=title, project='example-app', **extra)
+
+
+def payload(host, items, ledger):
+    return {'version': 1, 'host': host, 'scanned_at': NOW, 'interval_s': 300, 'stale_days': 14,
+            'old_days': 120, 'sources': sources(ledger), 'items': items,
+            'not_shown': {name: 0 for name in (*core.BOARD_GROUPS, 'errors')}}
+
+
+def payloads():
+    """Two machines' scanner reports, as the server receives them.
+
+    Between them: all eight groups, a title containing a script tag, a STALE
+    row, an old git row and a stale Later row (the two old-items folds), a
+    branch seen on both machines with different counts, a Working row with a
+    claim, and a ledger source that failed (its last good rows re-sent).
+    """
+    split = dict(kind='branch', key='a100000000000005', group='look', repo='dashboard', branch='feat/split',
+                 state='diverged', sha='a' * 40, ahead=2, behind=4, since=NOW - 3 * DAY,
+                 location='~/dashboard', subject='split the panel')
+    laptop = [
+        ledger_row('a100000000000001', 'working', 0, '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+                   'claim work <script>alert(1)</script>', lkind='commitment',
+                   claim={'host': 'laptop', 'session': 'a1b2c3d4', 'since': NOW - 2 * 3600,
+                          'note': 'writing the page'}),
+        dict(ledger_row('a100000000000002', 'needs-you', 0, '01ARZ3NDEKTSV4RRFFQ69G5FAW', 'please review',
+                        due='2025-12-14'), overdue=True),
+        dict(kind='pr', key='a100000000000003', group='ready', repo='dashboard', owner='example', number=12,
+             url='https://github.com/example/dashboard/pull/12', since=NOW - 3 * DAY, draft=False,
+             checks='pass', reasons=['author'], title='fix the meter'),
+        dict(kind='deploy', key='a100000000000004', group='ready', repo='site', behind=4,
+             since=NOW - 3 * DAY, location='~/site-prod'),
+        dict(kind='flagged', key='a10000000000000d', group='ready', since=NOW - 5 * DAY,
+             title='agent note: merge the docs branch'),
+        dict(kind='branch', key='a10000000000000e', group='ready', repo='notes', branch='old-idea',
+             state='ahead', sha='b' * 40, ahead=1, behind=0, since=NOW - 200 * DAY,
+             location='~/notes', subject='an old unpushed commit'),
+        dict(kind='pr', key='a100000000000006', group='blocked', repo='dashboard', owner='example', number=13,
+             url='https://github.com/example/dashboard/pull/13', since=NOW - 20 * DAY, draft=True,
+             checks='fail', reasons=['author'], title='draft notes'),
+        split,
+        dict(kind='repo', key='a100000000000007', group='look', repo='scratch', state='no-remote',
+             location='~/scratch', since=NOW - 3 * DAY),
+        ledger_row('a100000000000008', 'needs-work', 0, '01ARZ3NDEKTSV4RRFFQ69G5FAX', 'tidy the scanner'),
+        ledger_row('a100000000000009', 'ideas', 0, '01ARZ3NDEKTSV4RRFFQ69G5FAY', 'IDEA: a phone count'),
+        ledger_row('a10000000000000a', 'later', 0, '01ARZ3NDEKTSV4RRFFQ69G5FAZ', 'soon'),
+        ledger_row('a10000000000000b', 'later', 1, '01ARZ3NDEKTSV4RRFFQ69G5FB0', 'ancient note',
+                   since=NOW - 200 * DAY, stale=True),
+        ledger_row('a10000000000000c', 'done-ish', 0, '01ARZ3NDEKTSV4RRFFQ69G5FB1', 'probably done'),
+    ]
+    counts = {'working': 1, 'needs-you': 1, 'needs-work': 1, 'ideas': 1, 'later': 2, 'done-ish': 1}
+    failed = source('failed', NOW - DAY, 'exit', counts=counts, stale_later=1, bad_claims=0)
+    off = source('off', None, None, counts={name: 0 for name in counts}, stale_later=0, bad_claims=0)
+    desktop = [dict(split, ahead=1, location='~/work/dashboard')]
+    return [payload('laptop', laptop, failed), payload('desktop', desktop, off)]
 
 
 def board():
-    """One response covering every row the page check looks for.
+    """The GET /api/waiting body the real server code builds from payloads().
 
-    All eight groups, a title containing a script tag, one STALE row, an old
-    Later fold, a branch seen in two places, and a ledger source that failed.
+    Every payload goes through the server's own validator and projection, so
+    the page is checked against what production sends, not a hand-made copy.
     """
-    groups = {
-        'working': [row(kind='ledger', key='a100000000000001', group='working', rank=0,
-                        id='01ARZ3NDEKTSV4RRFFQ69G5FAV', lkind='commitment',
-                        title='claim work <script>alert(1)</script>', project='example-app',
-                        claim={'host': 'laptop', 'session': 'a1b2c3d4', 'since': NOW - 2 * 3600,
-                               'note': 'writing the page'})],
-        'needs-you': [row(kind='ledger', key='a100000000000002', group='needs-you', rank=0,
-                          id='01ARZ3NDEKTSV4RRFFQ69G5FAW', lkind='ask', title='please review',
-                          project='example-app', due='2026-12-20', overdue=True)],
-        'ready': [row(kind='pr', key='a100000000000003', group='ready', repo='dashboard',
-                      owner='example', number=12, url='https://github.com/example/dashboard/pull/12',
-                      title='fix the meter', draft=False, checks='pass', reasons=['author']),
-                  row(kind='deploy', key='a100000000000004', group='ready', repo='site', behind=4,
-                      location='~/site-prod', places=[place('laptop', '~/site-prod')])],
-        'blocked': [row(kind='pr', key='a100000000000005', group='blocked', repo='dashboard',
-                        owner='example', number=3, url='https://github.com/example/dashboard/pull/3',
-                        title='draft notes', draft=True, checks='fail', reasons=['author'],
-                        since=NOW - 20 * DAY, age_days=20, stale=True)],
-        'look': [row(kind='branch', key='a100000000000006', group='look', repo='dashboard',
-                     branch='feat/x', state='diverged', sha='a' * 40, ahead=2, behind=4,
-                     subject='split the panel', counts_differ=True,
-                     places=[place('laptop', '~/dashboard'), place('other', '~/checkout')]),
-                 row(kind='repo', key='a100000000000007', group='look', repo='scratch',
-                     state='no-remote', location='~/scratch', places=[place('laptop', '~/scratch')])],
-        'needs-work': [row(kind='ledger', key='a100000000000008', group='needs-work', rank=0,
-                           id='01ARZ3NDEKTSV4RRFFQ69G5FAX', lkind='ask', title='loose end',
-                           project='example-app')],
-        'ideas': [row(kind='ledger', key='a100000000000009', group='ideas', rank=0,
-                      id='01ARZ3NDEKTSV4RRFFQ69G5FAY', lkind='ask', title='IDEA: tune it',
-                      project='example-app')],
-        'later': [row(kind='ledger', key='a10000000000000a', group='later', rank=0,
-                      id='01ARZ3NDEKTSV4RRFFQ69G5FAZ', lkind='ask', title='soon', project='example-app'),
-                  row(kind='ledger', key='a10000000000000b', group='later', rank=1,
-                      id='01ARZ3NDEKTSV4RRFFQ69G5FB0', lkind='ask', title='ancient note',
-                      project='example-app', since=NOW - 200 * DAY, age_days=200, stale=True)],
-        'done-ish': [row(kind='ledger', key='a10000000000000c', group='done-ish', rank=0,
-                         id='01ARZ3NDEKTSV4RRFFQ69G5FB1', lkind='ask', title='probably done',
-                         project='example-app')],
-    }
-    counts = {name: len(rows) for name, rows in groups.items()}
-    ledger_counts = {name: counts[name] for name in
-                     ('working', 'needs-you', 'needs-work', 'ideas', 'later', 'done-ish')}
-    hosts = [{
-        'name': 'laptop', 'received_at': NOW, 'scanned_at': NOW, 'silent': False,
-        'sources': {
-            'github': source(truncated=False),
-            'repos': source(scanned=1, total=1, skipped=0),
-            'deploys': source(),
-            'flagged': source(),
-            'ledger': source('failed', NOW - DAY, 'exit',
-                             counts=ledger_counts, stale_later=1, bad_claims=0),
-        },
-    }]
-    return {
-        'generated_at': NOW, 'stale_days': 14, 'old_days': 120,
-        'groups': groups, 'not_shown': {name: 0 for name in (*groups, 'errors')},
-        'hosts': hosts, 'counts': counts, 'ledger_host': 'laptop',
-    }
+    stored = []
+    for body in payloads():
+        core.validate_board(body, NOW)
+        stored.append((NOW, body))
+    return json.loads(waiting_board.render(stored, NOW))
 
 
 def write_fixture(path):
