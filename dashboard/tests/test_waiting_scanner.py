@@ -5,11 +5,13 @@ on PATH, and a loopback server. Nothing here touches a real repo, the
 network, or a real ledger.
 """
 import hashlib
+import io
 import json
 import os
 import stat
 import textwrap
 import threading
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -238,9 +240,13 @@ def test_5_canonical_key_and_credential_canary(tmp_path):
     commit(one, message='same tip')
     git(tmp_path, 'clone', str(one), str(two))
     # A clone already has origin pointing at its source, so the canonical URL replaces it.
-    git(one, 'remote', 'add', 'origin', 'git@github.com:Example/Widget.git')
-    git(two, 'remote', 'set-url', 'origin', 'https://user:s3cret@github.com/example/Widget.git')
-    git(one, 'branch', '--set-upstream-to=origin/main') if False else None
+    git(one, 'remote', 'add', 'origin', 'git@GitHub.com:example/widget.git')
+    git(two, 'remote', 'set-url', 'origin', 'https://user:s3cret@github.com/example/widget.git')
+    git(one, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    for folder in (one, two):
+        git(folder, 'checkout', '-b', 'local-only')
+        commit(folder, 'extra', 'same', 'unpublished')
+    assert git_sha(one) == git_sha(two)
     cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 2}])
     code, payload = run(tmp_path, cfg)
     assert code == 0, json.dumps(payload)[:1500]
@@ -274,13 +280,15 @@ def test_6_skipped(tmp_path):
     sub.mkdir()
     (sub / '.git').write_text('gitdir: ' + str(real / '.git' / 'modules' / 'sub') + '\n')
     shallow = root / 'shallow'
-    git(tmp_path, 'clone', '--depth', '1', str(real), str(shallow))
+    git(tmp_path, 'clone', '--depth', '1', real.as_uri(), str(shallow))
     bare = root / 'bare.git'
     git(tmp_path, 'clone', '--bare', str(real), str(bare))
     cfg = config(tmp_path, roots=[{'path': str(root), 'depth': 3}], skip=[str(skipped)])
     code, payload = run(tmp_path, cfg)
     assert code == 0
     assert payload['sources']['repos']['skipped'] == 2
+    assert payload['sources']['repos']['total'] == 3
+    assert [row['repo'] for row in items(payload, 'repo')] == ['real']
     names = {row.get('repo') for row in payload['items']}
     assert 'lib' not in names and 'skip-me' not in names and 'outside' not in names
     assert 'sub' not in names and 'shallow' not in names and 'bare' not in names
@@ -312,6 +320,9 @@ GIT_FAKE = textwrap.dedent('''
     if os.path.isfile(record):
         with open(record, 'a') as fh:
             fh.write(json.dumps({'args': args, 'env': dict(os.environ)}) + '\\n')
+    folder = args[1]
+    assert args[0] == '-C'
+    args = args[2:]
     scripted = os.path.join(here, 'git.jsonl')
     if os.path.isfile(scripted):
         for line in open(scripted):
@@ -327,10 +338,9 @@ GIT_FAKE = textwrap.dedent('''
     elif args[:2] == ['rev-parse', '--is-bare-repository']:
         print('false')
     elif '--git-common-dir' in args:
-        folder = args[args.index('-C') + 1] if '-C' in args else '/tmp/fake'
         print(os.path.join(folder, '.git'))
     elif args[:1] == ['for-each-ref']:
-        print('')
+        print('\\0'.join(['refs/heads/main', 'origin/main', '[ahead 1]', '', '', 'a' * 40, '1764986000', 'kept']))
     elif args[:2] == ['remote', '-v']:
         print('')
     elif args[:3] == ['worktree', 'list', '--porcelain']:
@@ -354,21 +364,21 @@ def test_8_hang_keeps_last_good_and_cursor_covers_all(tmp_path, monkeypatch):
         (folder / '.git').mkdir()
         repos.append(folder)
     rules = bindir / 'git.jsonl'
-    rules.write_text(json.dumps({'args': ['for-each-ref'], 'sleep': 30}) + '\n')
-    cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 1}], deadline_s=2, interval_s=300)
+    cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 1}], deadline_s=10, interval_s=300)
     env = {'PATH': str(bindir)}
     state = tmp_path / 'state'
-    first = w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
+    code, good = run(tmp_path, cfg, state, env=env)
+    assert code == 0 and len(items(good, 'branch')) == 3
+    rules.write_text(json.dumps({'args': ['for-each-ref'], 'sleep': 30}) + '\n')
+    start = time.monotonic()
+    first, partial = run(tmp_path, cfg, state, env=env)
+    assert time.monotonic() - start < 10
     assert first == 1
+    assert partial['sources']['repos']['state'] == 'partial'
+    assert items(partial, 'branch') == items(good, 'branch')
     saved = json.loads((state / 'state.json').read_text())
-    assert saved['cursor']
-    good = {'kind': 'branch', 'key': '0123456789abcdef', 'group': 'ready', 'repo': 'repo0',
-            'branch': 'main', 'state': 'ahead', 'sha': SHA, 'ahead': 1, 'behind': 0,
-            'subject': 'kept', 'since': SINCE, 'location': '~/repo0'}
-    saved['sources']['repos'] = {'state': 'ok', 'last_ok': NOW - 50, 'reason': None,
-                                 'scanned': 3, 'total': 3, 'skipped': 0}
-    saved['items'] = [good]
-    (state / 'state.json').write_text(json.dumps(saved))
+    assert saved['cursor'] == str(repos[1])
+    assert saved['sources']['repos']['scanned'] == 0
     rules.write_text('')
     code = w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
     assert code == 0
@@ -376,7 +386,7 @@ def test_8_hang_keeps_last_good_and_cursor_covers_all(tmp_path, monkeypatch):
     for _turn in range(6):
         w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
         seen.update(json.loads((state / 'state.json').read_text()).get('covered', []))
-    assert len(seen) >= 3
+    assert seen == {str(repo) for repo in repos}
 
 
 # 9. GitHub searches, truncation, failure, checks
@@ -480,7 +490,6 @@ def test_10_deploy(tmp_path):
     work, bare = repo_with_upstream(tmp_path, 'site', 'https://github.com/example/site.git')
     deployed = tmp_path / 'site-prod'
     git(tmp_path, 'clone', str(bare), str(deployed))
-    git(deployed, 'remote', 'set-url', 'origin', 'https://github.com/example/site.git')
     for index in range(4):
         commit(work, 'more' + str(index), 'x', 'merged ' + str(index), SINCE + 1000 + index)
     git(work, 'push', 'origin', 'main')
@@ -507,12 +516,12 @@ def test_11_flagged(tmp_path):
     notes.write_text(textwrap.dedent('''
         # Status
         ## Other
-        - **2026-12-01** not this one
+        - **2025-12-01** not this one
         ## Waiting on Owner
-        - **2026-12-01** first item with a long enough stem that survives later edits here
+        - **2025-12-01** first item with a long enough stem that survives later edits here
         - second item has no date at all and should sort last
         ## Next
-        - **2026-12-02** after the heading
+        - **2025-12-02** after the heading
     '''))
     cfg = config(tmp_path, flagged=[{'file': str(notes), 'heading': 'Waiting on Owner'}])
     code, payload = run(tmp_path, cfg)
@@ -645,10 +654,11 @@ def test_16_no_text(tmp_path):
     work, _bare = repo_with_upstream(tmp_path)
     commit(work, 'ahead', 'a', 'secret subject')
     notes = tmp_path / 'STATUS.md'
-    notes.write_text('## Waiting on Owner\n- **2026-12-01** private words\n')
+    notes.write_text('## Waiting on Owner\n- **2025-12-01** private words\n')
     payload = scan_repo(tmp_path, work, send_text=False,
                         flagged=[{'file': str(notes), 'heading': 'Waiting on Owner'}])
     text = json.dumps(payload)
+    assert items(payload, 'branch') and items(payload, 'flagged')
     assert 'secret subject' not in text and 'private words' not in text
     for row in payload['items']:
         assert 'title' not in row and 'subject' not in row and 'headline' not in row
@@ -759,19 +769,24 @@ def test_31_ledger_groups_and_budget(tmp_path):
 
 
 # 32. ledger failures keep last good and do not block git
-def test_32_ledger_failures(tmp_path):
+def test_32_ledger_failures(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, 'CALL_TIMEOUT_S', 0.5)
     work, _bare = repo_with_upstream(tmp_path)
     commit(work, 'ahead', 'a', 'still sent')
-    cfg, env = ledger_config(tmp_path, LEDGER, roots=[{'path': str(work.parent), 'depth': 2}])
+    roots = [{'path': str(work), 'depth': 2}]
+    cfg, env = ledger_config(tmp_path, LEDGER, roots=roots)
+    state = tmp_path / 'state'
+    code, good = run(tmp_path, cfg, state, env=env)
+    assert code == 0 and items(good, 'ledger')
     for mode, reason in (('missing', 'missing'), ('exit', 'exit'), ('hang', 'timeout'),
                          ('text', 'invalid'), ('big', 'too-big')):
-        state = tmp_path / ('state-' + mode)
-        child = dict(env)
+        cfg, env = ledger_config(tmp_path, LEDGER, roots=roots)
         (tmp_path / 'bin' / 'mode').write_text(mode)
         if mode == 'missing':
-            cfg = config(tmp_path, roots=[{'path': str(work.parent), 'depth': 2}],
+            cfg = config(tmp_path, roots=roots,
                          ledger={'command': str(tmp_path / 'bin' / 'no-such-ledger')})
-        code, payload = run(tmp_path, cfg, state=state, env=child)
+        code, payload = run(tmp_path, cfg, state=state, env=env)
+        assert items(payload, 'ledger') == items(good, 'ledger')
         assert payload['sources']['ledger']['state'] == 'failed'
         assert payload['sources']['ledger']['reason'] == reason
         assert any(row['kind'] == 'branch' for row in payload['items'])
@@ -779,7 +794,7 @@ def test_32_ledger_failures(tmp_path):
 
 
 # 33. bad rows, clipping, bad claims
-def test_33_ledger_row_rules(tmp_path):
+def test_33_ledger_row_rules(tmp_path, monkeypatch):
     document = {'counts': {'working': 0, 'needs-you': 3, 'unsorted': 0, 'ideas': 0, 'later': 0, 'done-ish': 0},
                 'stale_later': 0, 'buckets': {'needs-you': [
                     ledger_row('not-a-ulid', 'needs-you', 'bad id'),
@@ -790,13 +805,25 @@ def test_33_ledger_row_rules(tmp_path):
                 ]}}
     cfg, env = ledger_config(tmp_path, document)
     code, payload = run(tmp_path, cfg, env=env)
-    assert code == 0
+    assert code == 1  # dry-run reports any error (section 4.2)
     errors = [row for row in payload['items'] if row['kind'] == 'error' and row['source'] == 'ledger']
     assert len(errors) == 2
     kept = items(payload, 'ledger')
     assert len(kept) == 1 and kept[0]['claim'] is None
-    assert len(kept[0]['title']) <= 120
+    assert kept[0]['title'] == '雪' * 120
     assert payload['sources']['ledger']['bad_claims'] == 1
+    requests = []
+
+    def capture(request, timeout):
+        requests.append(request)
+        return io.BytesIO(b'{}')
+
+    monkeypatch.setattr(w.collector, 'urlopen', capture)
+    assert w.main(['--config', str(cfg), '--state-dir', str(tmp_path / 'state')], now=NOW, env=env) == 0
+    assert len(requests) == 1 and requests[0].get_method() == 'POST'
+    assert requests[0].selector == '/api/waiting/ingest'
+    posted = json.loads(requests[0].data)
+    assert items(posted, 'ledger') == kept and len(items(posted, 'error')) == 2
 
 
 # 34. text privacy
@@ -820,12 +847,13 @@ def test_34_ledger_text(tmp_path):
 def test_35_ledger_env(tmp_path):
     record = tmp_path / 'bin' / 'record'
     cfg, env = ledger_config(tmp_path, LEDGER)
+    record.touch()
     env = dict(env, SECRET='nope', GH_TOKEN='ghp_nope', GIT_DIR='/tmp/x')
     w.main(['--config', str(cfg), '--state-dir', str(tmp_path / 'state'), '--dry-run'], now=NOW, env=env)
     seen = [json.loads(line) for line in record.read_text().splitlines()]
     assert seen
     for child in seen:
-        assert child.get('args', ['board'])[0] == 'board' or 'board' in json.dumps(child)
+        assert child['args'] == ['board', '--json', '--clip', '160'] and child['env']
     env_rows = [row['env'] for row in seen if 'env' in row]
     for child in env_rows:
         assert 'SECRET' not in child and 'GH_TOKEN' not in child and 'GIT_DIR' not in child

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -44,7 +45,7 @@ LEDGER_GROUPS = {'working': 'working', 'needs-you': 'needs-you', 'unsorted': 'ne
                  'needs-work': 'needs-work', 'ideas': 'ideas', 'later': 'later', 'done-ish': 'done-ish'}
 CHECKS_RANK = {'fail': 5, 'cancel': 4, 'pending': 3, 'pass': 2, 'skipping': 1}
 SEARCHES = ('author', 'review-requested', 'assignee')
-REF_FORMAT = '%00'.join(('%(refname:short)', '%(upstream:short)', '%(upstream:track)',
+REF_FORMAT = '%00'.join(('%(refname)', '%(upstream:short)', '%(upstream:track)',
                          '%(push:short)', '%(push:track)', '%(objectname)', '%(committerdate:unix)',
                          '%(subject)'))
 
@@ -118,9 +119,7 @@ def _identity(remotes, common_dir, host, upstream_remote=None):
 def child_env(base=None):
     """The only environment a git, gh or ledger child ever sees.
 
-    `base` carries the caller's PATH and HOME and nothing else. A test may add
-    FAKE_* variables there so a stub can be told what to answer; no other name
-    crosses, so GIT_DIR, GH_TOKEN and a caller's GH_HOST never reach a child.
+    Only PATH and HOME come from the caller.
     """
     source = base if base is not None else os.environ
     env = {
@@ -160,14 +159,37 @@ class Runner:
                                     stderr=subprocess.PIPE, env=self.env, start_new_session=True)
         except OSError:
             return None, 'missing'
+        stop = min(self.deadline, time.monotonic() + limit)
+        out = bytearray()
+        stderr_size = 0
         try:
-            out, err = proc.communicate(timeout=limit)
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                selector.register(proc.stderr, selectors.EVENT_READ)
+                while selector.get_map():
+                    remaining = stop - time.monotonic()
+                    events = selector.select(remaining) if remaining > 0 else []
+                    if not events:
+                        _kill(proc)
+                        return None, 'timeout'
+                    for key, _ in events:
+                        chunk = os.read(key.fd, 65536)
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                        elif key.fileobj is proc.stdout:
+                            out.extend(chunk)
+                        else:
+                            stderr_size += len(chunk)
+                        if max(len(out), stderr_size) > OUTPUT_CAP:
+                            _kill(proc)
+                            return None, 'too-big'
+            proc.wait(timeout=max(0, stop - time.monotonic()))
         except subprocess.TimeoutExpired:
             _kill(proc)
             return None, 'timeout'
-        if len(out) > OUTPUT_CAP or len(err) > OUTPUT_CAP:
-            _kill(proc)
-            return None, 'too-big'
+        finally:
+            proc.stdout.close()
+            proc.stderr.close()
         if proc.returncode != 0:
             return None, 'exit'
         return out.decode('utf-8', 'replace'), None
@@ -179,7 +201,7 @@ def _kill(proc):
     except OSError:
         proc.kill()
     try:
-        proc.communicate(timeout=1)
+        proc.wait(timeout=1)
     except subprocess.TimeoutExpired:
         pass
 
@@ -190,7 +212,7 @@ def find_programs(env):
         for directory in env.get('PATH', '').split(os.pathsep):
             candidate = os.path.join(directory, name)
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                found[name] = candidate
+                found[name] = os.path.abspath(candidate)
                 break
     return found
 
@@ -276,7 +298,7 @@ def walk_repos(roots, skip):
     skipped_dirs = {os.path.realpath(p) for p in skip}
     for root in roots:
         base = root['path']
-        if not os.path.isdir(base):
+        if os.path.islink(base) or not os.path.isdir(base):
             continue
         for current, dirs, files in os.walk(base, followlinks=False):
             depth = os.path.relpath(current, base).count(os.sep) + (0 if current == base else 1)
@@ -291,7 +313,9 @@ def walk_repos(roots, skip):
             if os.path.isfile(git_path) and _is_submodule(git_path):
                 dirs[:] = []
                 continue
-            if '.git' in files or '.git' in dirs:
+            # Bare checkouts have no .git marker. Git confirms the layout below.
+            bare = 'HEAD' in files and 'objects' in dirs and 'refs' in dirs
+            if '.git' in files or '.git' in dirs or bare:
                 found.append(current)
                 dirs[:] = []
     return found
@@ -306,41 +330,42 @@ def _is_submodule(git_file):
     return bool(match and '/.git/modules/' in '/' + match.group(1))
 
 
-def scan_repo(runner, folder, host):
+def scan_repo(runner, folder, host, common):
     """One repo. Returns (items, skipped). A skipped repo counts and yields nothing."""
     shallow, why = runner.run('git', ['-C', folder, 'rev-parse', '--is-shallow-repository'])
     bare, _ = runner.run('git', ['-C', folder, 'rev-parse', '--is-bare-repository'])
     if why == 'timeout' or shallow is None or bare is None:
-        return [], True, (why or 'git') + ':' + repr(shallow)[:40]
+        return [], False, why or 'git'
     if shallow.strip() == 'true' or bare.strip() == 'true':
         return [], True, None
-    common, why = runner.run('git', ['-C', folder, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
-    if common is None:
-        return [], True, why
-    common = common.strip()
-    if not os.path.isabs(common):
-        return [], True, 'git'
-    refs, why = runner.run('git', ['-C', folder, 'for-each-ref', '--format=' + REF_FORMAT, 'refs/heads'])
+    refs, why = runner.run('git', ['-C', folder, 'for-each-ref', '--format=' + REF_FORMAT,
+                                   'refs/heads', 'refs/remotes'])
     if refs is None:
         return [], False, why
-    if refs == '':
+    lines = refs.splitlines()
+    tracking = any(line.startswith('refs/remotes/') for line in lines)
+    branches = [line for line in lines if line.startswith('refs/heads/')]
+    if not branches:
         head, _ = runner.run('git', ['-C', folder, 'rev-parse', '--verify', 'HEAD'])
         if head is None:
             return [], True, None  # unborn
-    remotes_out, _ = runner.run('git', ['-C', folder, 'remote', '-v'])
+    remotes_out, why = runner.run('git', ['-C', folder, 'remote', '-v'])
+    if why:
+        return [], False, why
     remotes = _remotes(remotes_out or '')
-    worktrees, _ = runner.run('git', ['-C', folder, 'worktree', 'list', '--porcelain', '-z'])
+    worktrees, why = runner.run('git', ['-C', folder, 'worktree', 'list', '--porcelain', '-z'])
+    if why:
+        return [], False, why
     heads = _worktree_heads(worktrees or '')
     items = []
-    tracking = _has_remote_refs(runner, folder)
-    for row in _ref_rows(refs):
+    for row in _ref_rows(branches):
         item = _branch_item(runner, folder, row, remotes, common, host, tracking)
         if item:
             items.append(item)
     for sha in heads:
         if sha and not _contained(runner, folder, sha):
             items.append(_detached_item(runner, folder, sha, remotes, common, host))
-    if not remotes and not any(item['kind'] == 'branch' for item in items):
+    if not tracking and not any(item['kind'] == 'branch' for item in items):
         newest = _newest(runner, folder)
         items.append({'kind': 'repo', 'group': 'look', 'repo': _display_repo(None, folder), 'state': 'no-remote',
                       'location': _home_relative(folder), 'since': newest,
@@ -360,13 +385,13 @@ def _remotes(text):
     return found
 
 
-def _ref_rows(text):
+def _ref_rows(lines):
     rows = []
-    for line in text.splitlines():
+    for line in lines:
         parts = line.split('\0')
         if len(parts) != 8 or not re.fullmatch(r'[0-9a-f]{40}', parts[5]):
             continue
-        rows.append({'branch': parts[0], 'upstream': parts[1], 'track': parts[2], 'push': parts[3],
+        rows.append({'branch': parts[0].removeprefix('refs/heads/'), 'upstream': parts[1], 'track': parts[2], 'push': parts[3],
                      'push_track': parts[4], 'sha': parts[5],
                      'since': int(parts[6]) if parts[6].isdigit() else None, 'subject': parts[7]})
     return rows
@@ -381,11 +406,6 @@ def _worktree_heads(text):
                 if re.fullmatch(r'[0-9a-f]{40}', sha):
                     heads.append(sha)
     return heads
-
-
-def _has_remote_refs(runner, folder):
-    out, _ = runner.run('git', ['-C', folder, 'for-each-ref', '--format=%(refname)', 'refs/remotes'])
-    return bool(out and out.strip())
 
 
 def _branch_item(runner, folder, row, remotes, common, host, tracking):
@@ -500,6 +520,7 @@ def scan_repos(runner, folders, host, cursor, deadline, common_dirs=None):
     """
     folders = sorted(set(os.path.realpath(f) for f in folders))
     grouped, seen_common, pending = [], set(), []
+    commons = {}
     for folder in folders:
         common = (common_dirs or {}).get(folder)
         if common is None and common_dirs is None:
@@ -509,6 +530,7 @@ def scan_repos(runner, folders, host, cursor, deadline, common_dirs=None):
         if common:
             seen_common.add(common)
             grouped.append(folder)
+            commons[folder] = common
         else:
             pending.append(folder)
     if cursor in grouped:
@@ -518,24 +540,27 @@ def scan_repos(runner, folders, host, cursor, deadline, common_dirs=None):
         ordered = grouped
     items, skipped, scanned = [], 0, []
     reason = None
+    if pending:
+        reason = 'deadline' if time.monotonic() >= deadline else 'git'
+    covered = []
     for folder in ordered:
         if time.monotonic() >= deadline:
             reason = 'deadline'
             break
-        found, was_skipped, why = scan_repo(runner, folder, host)
+        found, was_skipped, why = scan_repo(runner, folder, host, commons[folder])
         scanned.append(folder)
-        if was_skipped:
-            skipped += 1
-        elif why == 'timeout':
+        if why == 'timeout':
             reason = 'deadline'
             break
-        elif why:
+        if why:
             reason = 'git'
-        else:
-            items.extend(found)
-    cursor_next = ordered[(ordered.index(scanned[-1]) + 1) % len(ordered)] if scanned and ordered else cursor
-    total = len(grouped)
-    covered = scanned if not reason else scanned[:-1]
+            continue
+        covered.append(folder)
+        if was_skipped:
+            skipped += 1
+        items.extend(found)
+    cursor_next = ordered[len(scanned) % len(ordered)] if scanned else cursor
+    total = len(grouped) + len(pending)
     if reason == 'deadline' or (covered and len(covered) < total):
         state, reason = 'partial', reason or 'deadline'
     elif reason:
@@ -684,7 +709,7 @@ def scan_flagged(entry):
                 import datetime as _dt
                 # Local midnight of the scanning host, as W13 requires.
                 parsed = _dt.datetime.strptime(dated.group(1), '%Y-%m-%d')
-                since = int(parsed.replace(tzinfo=_dt.datetime.now().astimezone().tzinfo).timestamp())
+                since = int(parsed.timestamp())
             except (ValueError, OSError, OverflowError):
                 since = None
             stem = body[dated.end():].lstrip('*').strip()
@@ -733,7 +758,7 @@ def _ledger_items(document):
             continue
         for rank, row in enumerate(rows):
             own = row.get('bucket') if isinstance(row, dict) else None
-            row_group = LEDGER_GROUPS.get(own, group) if own else group
+            row_group = group if own is None or own == bucket else None
             item, claim_bad = _ledger_row(row, row_group, rank)
             if claim_bad:
                 bad_claims += 1
@@ -791,7 +816,7 @@ def _claim(claim):
     since = _iso(claim.get('since'))
     if not isinstance(host, str) or not core.HOST_RE.fullmatch(host):
         return None, True
-    if session == 'no-session' or not isinstance(session, str) or not core.SESSION_RE.fullmatch(session):
+    if not isinstance(session, str) or not core.SESSION_RE.fullmatch(session):
         return None, True
     if since is None:
         return None, True
@@ -826,17 +851,25 @@ def assemble(config, items, source_map, now=None, budget=HOST_BUDGET, ledger_row
         except ValueError as error:
             if str(error) == 'claim' and row.get('kind') == 'ledger':
                 row['claim'] = None
+                ledger = dict(source_map.get('ledger', {}))
+                ledger['bad_claims'] = ledger.get('bad_claims', 0) + 1
+                source_map = {**source_map, 'ledger': ledger}
                 cleaned.append(row)
                 continue
             errors.append(_error(_source_of(row) or 'config', 'invalid'))
         else:
             cleaned.append(row)
     payload = _payload(config, cleaned + errors, source_map, now)
-    return _trim(payload, budget)
+    return core.validate_board(_trim(payload, budget), now)
 
 
 def _present(item, send_text):
     row = {k: v for k, v in item.items() if not k.startswith('_')}
+    for field in ('title', 'subject'):
+        if isinstance(row.get(field), str):
+            row[field] = _clip(row[field], 120, 480)
+    if isinstance(row.get('claim'), dict):
+        row['claim'] = dict(row['claim'])
     private = item.get('_private')
     if not send_text or private:
         for field in ('title', 'subject', 'headline'):
@@ -848,10 +881,7 @@ def _present(item, send_text):
             row.pop('project', None)
         if row.get('due') is None:
             row.pop('due', None)
-        if row.get('claim') is None:
-            row.pop('claim', None)
-        elif not send_text or private:
-            row['claim'] = {**row['claim'], 'note': ''}
+
     return row
 
 
@@ -866,6 +896,8 @@ def _payload(config, items, source_map, now):
         source.setdefault('state', 'off')
         source.setdefault('last_ok', now if source['state'] == 'ok' else None)
         source.setdefault('reason', None)
+        if name == 'github':
+            source.setdefault('truncated', False)
         sources[name] = source
     return {'version': 1, 'host': config['host'], 'scanned_at': int(now), 'interval_s': config['interval_s'],
             'stale_days': config['stale_days'], 'old_days': config['old_days'], 'sources': sources,
@@ -878,53 +910,39 @@ def _trim(payload, budget):
     Stale ledger rows in `later` lose their text before any other row does, and
     are the first rows dropped after that (W18).
     """
-    if len(dumps(payload).encode()) <= budget:
+    size = len(dumps(payload).encode())
+    if size <= budget:
         return payload
-    groups = {}
-    other = []
-    for item in payload['items']:
-        group = item.get('group')
-        if group:
-            groups.setdefault(group, []).append(item)
-        else:
-            other.append(item)
-    for rows in groups.values():
-        rows.sort(key=_freshness, reverse=True)
-
-    def size():
-        return len(dumps(payload).encode())
-
-    def rebuild():
-        payload['items'] = other + [row for rows in groups.values() for row in rows]
-
-    def blank(row):
-        for field in ('title', 'subject', 'headline'):
-            row.pop(field, None)
-        if isinstance(row.get('claim'), dict):
-            row['claim'].pop('note', None)
-
-    rebuild()
-    stale = [row for rows in groups.values() for row in rows
-             if row.get('kind') == 'ledger' and row.get('group') == 'later' and row.get('stale')]
-    rest = [row for rows in groups.values() for row in rows[20:] if row not in stale]
-    for row in sorted(stale, key=_freshness) + sorted(rest, key=_freshness):
-        if size() <= budget:
-            break
-        blank(row)
-    dropping = sorted(stale, key=_freshness) + sorted(rest, key=_freshness)
-    for row in dropping:
-        if size() <= budget:
-            break
+    # Track exact byte deltas so trimming does not serialize the entire board
+    # for every field. Keep original ledger order in the resulting payload.
+    rows = sorted((row for row in payload['items'] if 'group' in row), key=_freshness)
+    remaining = {}
+    for row in rows:
         group = row['group']
-        if row in groups.get(group, []):
-            groups[group].remove(row)
-            payload['not_shown'][group] += 1
-            rebuild()
-    for group, rows in list(groups.items()):
-        while size() > budget and len(rows) > 20:
-            payload['not_shown'][group] += 1
-            rows.pop()
-            rebuild()
+        remaining[group] = remaining.get(group, 0) + 1
+        if size > budget:
+            before = len(dumps(row).encode())
+            for field in ('title', 'subject', 'headline'):
+                row.pop(field, None)
+            if isinstance(row.get('claim'), dict):
+                row['claim'].pop('note', None)
+            size -= before - len(dumps(row).encode())
+
+    dropped = set()
+    for floor in (20, 0):  # Only relax the reservation if it cannot fit.
+        for row in rows:
+            if size <= budget:
+                break
+            group = row['group']
+            if remaining[group] <= floor or id(row) in dropped:
+                continue
+            dropped.add(id(row))
+            remaining[group] -= 1
+            count = payload['not_shown'][group]
+            payload['not_shown'][group] = count + 1
+            size -= len(dumps(row).encode()) + int(len(dropped) < len(payload['items']))
+            size += len(str(count + 1)) - len(str(count))
+    payload['items'] = [row for row in payload['items'] if id(row) not in dropped]
     return payload
 
 
@@ -952,9 +970,17 @@ def scan(config, state_dir, now, env):
             sources[name] = {**sources.get(name, {}), 'state': 'partial', 'reason': 'deadline'}
             return
         found, source = produce()
+        if time.monotonic() >= half:
+            sources[name] = {**sources.get(name, {}), 'state': 'partial', 'reason': 'deadline'}
+            return
         if source['state'] in ('failed', 'partial'):
             source['last_ok'] = (sources.get(name) or {}).get('last_ok')
-            found = [row for row in items if _source_of(row) == name] or found
+            if name == 'flagged':
+                items.append(_error(name, source['reason']))
+            if name == 'ledger':
+                for field in ('counts', 'bad_claims', 'stale_later'):
+                    if field in sources.get(name, {}):
+                        source[field] = sources[name][field]
         else:
             source['last_ok'] = int(now)
             items[:] = [row for row in items if _source_of(row) != name] + found
@@ -1000,12 +1026,12 @@ def scan(config, state_dir, now, env):
         items = [row for row in items if _source_of(row) != 'repos'] + repo_items
     else:
         repo_source['last_ok'] = (sources.get('repos') or {}).get('last_ok')
-        fresh = {row.get('location') for row in repo_items}
+        fresh = {_home_relative(folder) for folder in repo_source['covered']}
         kept = [row for row in items if _source_of(row) == 'repos' and row.get('location') not in fresh]
         items = [row for row in items if _source_of(row) != 'repos'] + kept + repo_items
     sources['repos'] = {k: v for k, v in repo_source.items() if k not in ('cursor', 'covered')}
-    items = _merge(items)
-    payload = assemble(config, items, sources, now)
+    items = [row for row in items if sources.get(_source_of(row), {}).get('state') != 'off']
+    payload = assemble(config, _merge([dict(row) for row in items]), sources, now)
     _save_state(state_dir, {'cursor': repo_source.get('cursor', ''), 'covered': _covered(state, repo_source),
                             'sources': sources, 'items': [row for row in items if row['kind'] != 'error']})
     return payload
@@ -1071,6 +1097,8 @@ def _failed_payload(config, reason, now):
     sources = {}
     for name in ('github', 'repos', 'deploys', 'flagged', 'ledger'):
         sources[name] = {'state': 'failed', 'last_ok': None, 'reason': reason}
+    sources['repos'].update(scanned=0, total=0, skipped=0)
+    sources['github']['truncated'] = False
     return {'version': 1, 'host': config.get('host', 'unknown'), 'scanned_at': int(now),
             'interval_s': config.get('interval_s', 300), 'stale_days': config.get('stale_days', 14),
             'old_days': config.get('old_days', 120), 'sources': sources,
@@ -1086,11 +1114,7 @@ def send(config, payload):
         with collector.urlopen(request, timeout=10) as response:
             response.read(4096)
         return 0
-    except HTTPError as error:
-        if 400 <= error.code < 500:
-            return 2
-        return 0
-    except (URLError, OSError, TimeoutError, ValueError):
+    except (HTTPError, URLError, OSError, TimeoutError, ValueError):
         return 0
 
 
@@ -1143,7 +1167,7 @@ def _remember(state_dir, payload):
 
 def _bad(payload):
     return any(item.get('kind') == 'error' for item in payload.get('items', [])) or any(
-        source.get('state') == 'failed' for source in payload.get('sources', {}).values())
+        source.get('state') in ('failed', 'partial') for source in payload.get('sources', {}).values())
 
 
 if __name__ == '__main__':

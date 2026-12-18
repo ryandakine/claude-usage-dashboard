@@ -187,14 +187,14 @@ def _board_epoch(value, low, high):
 
 
 def _board_claim(claim, now):
-    if not isinstance(claim, dict) or set(claim) != {'host', 'session', 'since', 'note'}:
+    if not isinstance(claim, dict) or set(claim) - {'note'} != {'host', 'session', 'since'}:
         raise ValueError('invalid claim')
     if not isinstance(claim['host'], str) or not HOST_RE.fullmatch(claim['host']):
         raise ValueError('invalid claim host')
     if not isinstance(claim['session'], str) or not SESSION_RE.fullmatch(claim['session']):
         raise ValueError('invalid claim session')
     _board_epoch(claim['since'], SINCE_FLOOR, now + 300)
-    if claim['note'] is not None:
+    if claim.get('note') is not None:
         _board_text(claim['note'], 120, 480, allow_empty=True)
 
 
@@ -219,16 +219,17 @@ def validate_board_item(item, now, send_text=True):
     if item.get('group') not in (BOARD_LEDGER_GROUPS if kind == 'ledger' else BOARD_GIT_GROUPS):
         raise ValueError('invalid group')
 
-    def since(required=True):
-        value = item.get('since')
-        if value is None and not required:
-            return
-        _board_epoch(value, SINCE_FLOOR, now + 300)
+    def since():
+        _board_epoch(item.get('since'), SINCE_FLOOR, now)
 
     def location():
-        _board_text(item['location'], 160, 640)
-        if item['location'].startswith('/') or item['location'].startswith('~', 1):
-            raise ValueError('absolute location')
+        locations = item.get('locations', [])
+        if not isinstance(locations, list) or type(item.get('counts_differ', False)) is not bool:
+            raise ValueError('invalid locations')
+        for path in [item['location'], *locations]:
+            _board_text(path, 160, 640)
+            if path != '~' and not path.startswith('~/'):
+                raise ValueError('invalid location')
 
     if kind == 'pr':
         if set(item) - {'title'} != {'kind', 'key', 'group', 'repo', 'owner', 'number', 'url', 'since',
@@ -251,8 +252,6 @@ def validate_board_item(item, now, send_text=True):
         since()
         if 'title' in item:
             _board_text(item['title'], 120, 480)
-        elif send_text:
-            raise ValueError('missing title')
     elif kind == 'branch':
         base = {'kind', 'key', 'group', 'repo', 'branch', 'state', 'sha', 'ahead', 'behind', 'since', 'location'}
         if set(item) - {'subject', 'locations', 'counts_differ'} != base:
@@ -303,7 +302,7 @@ def validate_board_item(item, now, send_text=True):
             raise ValueError('invalid ulid')
         if item['lkind'] not in ('ask', 'commitment'):
             raise ValueError('invalid ledger kind')
-        since(required=False) if False else _board_epoch(item['since'], SINCE_FLOOR, now + 300)
+        since()
         if type(item['overdue']) is not bool or type(item['stale']) is not bool:
             raise ValueError('invalid ledger flags')
         if 'title' in item:
@@ -343,7 +342,7 @@ def validate_board(payload, now):
         if not isinstance(source, dict) or source.get('state') not in BOARD_SOURCE_STATES:
             raise ValueError('invalid source')
         if source['last_ok'] is not None:
-            _board_epoch(source['last_ok'], now - 9 * 86400, now + 300)
+            _board_epoch(source['last_ok'], SINCE_FLOOR, now + 300)
         if name == 'github' and type(source.get('truncated')) is not bool:
             raise ValueError('invalid github source')
         if name == 'repos':
