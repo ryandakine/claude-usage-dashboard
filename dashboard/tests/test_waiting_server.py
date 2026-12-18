@@ -404,7 +404,7 @@ def test_trim_strips_stale_later_text_before_working_text():
     working = [ledger(f'01J0000000000000000000W{n:03d}', 'working', n, title='w' * 120, since=NOW - 3600)
                for n in range(25)]
     later = [dict(ledger(f'01J0000000000000000000X{n:03d}', 'later', 100 + n, title='l' * 120,
-                         since=NOW - 200 * 86400)) for n in range(25)]
+                         since=NOW - 200 * 86400), stale=True) for n in range(25)]
     stored = _ledger_host(working + later)
     full = len(board.render(stored, NOW, budget=10**9))
     view = json.loads(board.render(stored, NOW, budget=full - 15 * 130))
@@ -425,3 +425,76 @@ def test_trim_drops_the_oldest_rows_across_groups_first():
     assert len(view['groups']['ready']) == 40
     assert 20 <= len(view['groups']['look']) < 40
     assert view['not_shown']['look'] == 40 - len(view['groups']['look'])
+
+
+# --- review 2 fixes (Codex, 2026-12-18) ----------------------------------------
+
+def test_installer_copies_every_module_the_server_imports():
+    # A fresh server install copies a fixed file list. If a module the server
+    # imports is missing from it, the installed service cannot start and the
+    # whole dashboard (Claude numbers, accounts, widget) goes down with it.
+    import re
+    from pathlib import Path
+    dash = Path(s.__file__).parent
+    imported = set(re.findall(r'^\s+from \. import (\w+)', (dash / 'server.py').read_text(), re.M))
+    imported |= set(re.findall(r'^\s+from \. import (\w+)', (dash / 'waiting_board.py').read_text(), re.M))
+    copy_line = next(line for line in (dash / 'install.sh').read_text().splitlines()
+                     if "'server.py'" in line and 'for name in' in line)
+    assert imported and all(f"'{name}.py'" in copy_line for name in imported), (imported, copy_line)
+
+
+def test_a_partial_scan_without_its_last_good_rows_keeps_them(running):
+    # W2: an item disappears only after a SUCCESSFUL scan stops reporting it.
+    # A machine whose scanner lost its saved state sends a partial repos scan
+    # that reached none of these branches; the server still shows them.
+    port, _store = running
+    ingest(port, payload('laptop', [branch('ab' * 8, '~/one', 1, 0), branch('cd' * 8, '~/two', 1, 0)]))
+    partial = payload('laptop', [branch('ef' * 8, '~/three', 1, 0)])
+    partial['sources']['repos'].update(state='partial', reason='deadline')
+    assert ingest(port, partial)[0] == 200
+    assert sorted(row['key'] for row in rows(read(port)[1], 'branch')) == ['ab' * 8, 'cd' * 8, 'ef' * 8]
+
+
+def test_a_failed_source_carrying_only_its_error_keeps_its_rows(running):
+    port, store = running
+    ingest(port, payload('laptop', [branch('ab' * 8, '~/one', 1, 0)]))
+    broken = failed(payload('laptop', [branch('ab' * 8, '~/one', 1, 0)]), 'repos', 'git')
+    broken['items'].append(w._error('repos', 'git'))
+    assert ingest(port, broken)[0] == 200
+    assert [row['key'] for row in rows(read(port)[1], 'branch')] == ['ab' * 8]
+    assert ingest(port, broken)[0] == 200
+    stored = json.loads(store.db.execute('SELECT payload_json FROM waiting').fetchone()['payload_json'])
+    assert sum(item['kind'] == 'error' for item in stored['items']) == 1
+
+
+def test_19_every_reported_folder_is_kept_when_hosts_merge(running):
+    port, _store = running
+    ingest(port, payload('laptop', [branch('ab' * 8, '~/a', 1, 0)]))
+    ingest(port, payload('other', [dict(branch('ab' * 8, '~/b', 1, 0), locations=['~/b', '~/c'])]))
+    row, = rows(read(port)[1], 'branch')
+    assert sorted((place['host'], place['location']) for place in row['places']) == [
+        ('laptop', '~/a'), ('other', '~/b'), ('other', '~/c')]
+
+
+def test_ledger_rows_keep_the_ledgers_own_stale_mark(running):
+    # W18: "stale" on a ledger row is the ledger's judgment (untouched for a
+    # while), not the row's age; the old-Later fold and the trim order use it.
+    port, _store = running
+    fresh_but_stale = dict(ledger('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'later', 1, since=NOW - 86400), stale=True)
+    old_but_active = ledger('01ARZ3NDEKTSV4RRFFQ69G5FAW', 'needs-work', 2, since=NOW - 300 * 86400)
+    ingest(port, payload('laptop', [fresh_but_stale, old_but_active]))
+    shown = {row['id']: row for row in rows(read(port)[1], 'ledger')}
+    assert shown['01ARZ3NDEKTSV4RRFFQ69G5FAV']['stale'] is True
+    assert shown['01ARZ3NDEKTSV4RRFFQ69G5FAW']['stale'] is False
+
+
+def test_36_a_host_with_its_ledger_off_never_wins_the_ledger(running):
+    port, _store = running
+    ingest(port, payload('laptop', [ledger('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'needs-you', 0, 'real task')]))
+    off = payload('other')
+    off['sources']['ledger'].update(state='off', last_ok=NOW + 10)
+    off['not_shown']['later'] = 7
+    assert ingest(port, off)[0] == 200
+    board_now = read(port)[1]
+    assert [row['title'] for row in rows(board_now, 'ledger')] == ['real task']
+    assert board_now['not_shown']['later'] == 0
