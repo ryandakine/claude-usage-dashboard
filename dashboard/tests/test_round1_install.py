@@ -60,8 +60,9 @@ def test_f11_collector_reinstall(sandbox):
         assert collector.read_token(loaded['token_file'])==f'token-{n}'
         assert 'Payload:' in result.stdout
         # The installed collector imports accounts.py, so the installer has to copy it too.
+        # The task-board scanner unit runs waiting.py from the same folder (plan section 6, step 2).
         installed=sandbox/'.local/share/usage-dashboard'
-        assert {p.name for p in installed.glob('*.py')}=={'usage_core.py','collector.py','readout.py','accounts.py'}
+        assert {p.name for p in installed.glob('*.py')}=={'usage_core.py','collector.py','readout.py','accounts.py','waiting.py'}
 
 
 LAYOUT=['panel1:right:0:systray@cinnamon.org:3','panel1:right:1:xapp-status@cinnamon.org:4',
@@ -120,7 +121,9 @@ def test_f13_partial_uninstall(sandbox, monkeypatch, part, mode):
     if part=='server':
         units,runtime=server_paths(sandbox,monkeypatch)
     else:
-        units=[sandbox/'.config/systemd/user'/name for name in ('usage-collector.service','usage-collector.timer')]
+        units=[sandbox/'.config/systemd/user'/name for name in (
+            'usage-collector.service','usage-collector.timer',
+            'usage-waiting.service','usage-waiting.timer')]
         runtime=sandbox/'.local/share/usage-dashboard'
     for unit in units:
         unit.parent.mkdir(parents=True,exist_ok=True); unit.write_text('synthetic unit')

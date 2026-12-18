@@ -1,0 +1,170 @@
+{
+  "generated_at": 1765850000,
+  "stale_days": 14,
+  "old_days": 120,
+  "groups": {
+    "working": [],
+    "needs-you": [
+      {
+        "kind": "ledger",
+        "key": "c100000000000001",
+        "group": "needs-you",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FD0",
+        "lkind": "ask",
+        "since": 1765590800,
+        "overdue": false,
+        "stale": false,
+        "title": "call the landlord",
+        "project": "example-app",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 3,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "ledger",
+        "key": "c100000000000003",
+        "group": "needs-you",
+        "rank": 1,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FD1",
+        "lkind": "ask",
+        "since": 1765590800,
+        "overdue": false,
+        "stale": false,
+        "project": "example-app",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 3,
+        "old": false,
+        "silent": false
+      }
+    ],
+    "ready": [
+      {
+        "kind": "branch",
+        "key": "c100000000000002",
+        "group": "ready",
+        "repo": "notes",
+        "branch": "feat/notes",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765590800,
+        "location": "~/notes",
+        "subject": "work on feat/notes",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/notes"
+          }
+        ],
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false
+      }
+    ],
+    "blocked": [],
+    "look": [],
+    "needs-work": [],
+    "ideas": [],
+    "later": [],
+    "done-ish": []
+  },
+  "not_shown": {
+    "ready": 0,
+    "blocked": 0,
+    "look": 0,
+    "working": 0,
+    "needs-you": 0,
+    "needs-work": 0,
+    "ideas": 0,
+    "later": 0,
+    "done-ish": 0,
+    "errors": 0
+  },
+  "hosts": [
+    {
+      "name": "laptop",
+      "received_at": 1765850000,
+      "scanned_at": 1765850000,
+      "silent": false,
+      "sources": {
+        "github": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "truncated": false
+        },
+        "repos": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "scanned": 1,
+          "total": 1,
+          "skipped": 0
+        },
+        "deploys": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null
+        },
+        "flagged": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null
+        },
+        "ledger": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "counts": {
+            "working": 0,
+            "needs-you": 2,
+            "needs-work": 0,
+            "ideas": 0,
+            "later": 0,
+            "done-ish": 0
+          },
+          "stale_later": 0,
+          "bad_claims": 0
+        }
+      }
+    }
+  ],
+  "counts": {
+    "working": 0,
+    "needs-you": 2,
+    "ready": 1,
+    "blocked": 0,
+    "look": 0,
+    "needs-work": 0,
+    "ideas": 0,
+    "later": 0,
+    "done-ish": 0
+  },
+  "ledger_host": "laptop",
+  "next": [
+    {
+      "key": "c100000000000002",
+      "why": "unpushed"
+    },
+    {
+      "key": "c100000000000001",
+      "why": "waiting"
+    },
+    {
+      "key": "c100000000000003",
+      "why": "waiting"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Scan work waiting on the owner
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/usage-dashboard/waiting.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3min
+UMask=0077
