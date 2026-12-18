@@ -452,5 +452,19 @@
     "later": 2,
     "done-ish": 1
   },
-  "ledger_host": "laptop"
+  "ledger_host": "laptop",
+  "next": [
+    {
+      "key": "a100000000000003",
+      "why": "pr-ready"
+    },
+    {
+      "key": "a100000000000004",
+      "why": "not-deployed"
+    },
+    {
+      "key": "a10000000000000e",
+      "why": "oldest"
+    }
+  ]
 }

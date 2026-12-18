@@ -6,6 +6,7 @@ become one row (W9); ledger rows never do (W20). A source that arrives
 `failed` keeps the items its previous payload reported (W2), and a payload
 whose every source is `failed` (a config error) keeps every source's items.
 """
+import datetime
 import json
 
 try:
@@ -245,6 +246,91 @@ def _trim(board, budget):
     return board
 
 
+NEXT_LIMIT = 5
+OLDEST_AFTER = 4
+DUE_SOON_DAYS = 3
+
+
+def _dated(row):
+    since = row.get('since')
+    return isinstance(since, (int, float)) and not isinstance(since, bool) and since > 0
+
+
+def _oldest_first(rows):
+    """Git tiers: oldest first, undated rows last, ties by key."""
+    return sorted(rows, key=lambda row: (0 if _dated(row) else 1, row['since'] if _dated(row) else 0,
+                                         row.get('key') or ''))
+
+
+def _days_until(due, today):
+    if not isinstance(due, str):
+        return None
+    try:
+        return (datetime.date.fromisoformat(due) - today).days
+    except ValueError:
+        return None
+
+
+def next_up(board, limit=NEXT_LIMIT):
+    """The rows the owner should act on first, as `[{key, why[, days]}]` (plan I1, 4.1).
+
+    Tier rows fill the first OLDEST_AFTER places; then the oldest row waiting
+    on the owner (any age) takes one place, so items that sit for months reach
+    the front; then tier rows fill the rest. Silent rows and rows whose source
+    failed on every host that reports them are never listed.
+    """
+    failed = {(host['name'], name) for host in board.get('hosts') or []
+              for name, source in (host.get('sources') or {}).items() if source.get('state') == 'failed'}
+
+    def eligible(row):
+        if row.get('silent'):
+            return False
+        hosts = [place.get('host') for place in row.get('places') or []]
+        return not (hosts and all((name, source_of(row)) in failed for name in hosts))
+
+    def rows(group):
+        return [row for row in (board.get('groups') or {}).get(group) or [] if eligible(row)]
+
+    today = datetime.date.fromtimestamp(board['generated_at'])
+    asks, ready = rows('needs-you'), rows('ready')
+    tiers = [(row, 'overdue', None) for row in asks if row.get('overdue')]
+    soon = []
+    for row in asks:
+        days = None if row.get('overdue') else _days_until(row.get('due'), today)
+        if days is not None and 0 <= days <= DUE_SOON_DAYS:
+            soon.append((row, 'due-soon', days))
+    tiers += soon
+    tiers += [(row, 'pr-ready', None) for row in _oldest_first(ready) if row.get('kind') == 'pr'
+              and row.get('draft') is False and row.get('checks') in ('pass', 'none') and not row.get('stale')]
+    tiers += [(row, 'not-deployed', None) for row in _oldest_first(ready) if row.get('kind') == 'deploy']
+    tiers += [(row, 'unpushed', None) for row in _oldest_first(ready) if row.get('kind') == 'branch'
+              and row.get('state') == 'ahead' and not row.get('stale')]
+    taken = {id(row) for row, _why, _days in tiers}
+    tiers += [(row, 'waiting', None) for row in asks if id(row) not in taken]
+
+    waiting = [row for row in ready + rows('blocked') if row.get('kind') in ('pr', 'branch', 'deploy') and _dated(row)]
+    oldest = min(waiting, key=lambda row: (row['since'], row.get('key') or ''), default=None)
+
+    chosen, seen = [], set()
+
+    def add(row, why, days):
+        if len(chosen) >= limit or row.get('key') in seen:
+            return
+        seen.add(row.get('key'))
+        entry = {'key': row.get('key'), 'why': why}
+        if days is not None:
+            entry['days'] = days
+        chosen.append(entry)
+
+    for row, why, days in tiers[:OLDEST_AFTER]:
+        add(row, why, days)
+    if oldest is not None:
+        add(oldest, 'oldest', None)
+    for row, why, days in tiers[OLDEST_AFTER:]:
+        add(row, why, days)
+    return chosen
+
+
 def board_view(stored, now):
     """The body of GET /api/waiting, before the byte trim.
 
@@ -256,7 +342,7 @@ def board_view(stored, now):
     stored.sort(key=lambda pair: pair[1].get('host') or '')
     payloads = [payload for _, payload in stored]
     if not payloads:
-        return {'generated_at': now, 'groups': {}, 'not_shown': {}, 'hosts': [], 'counts': {}}
+        return {'generated_at': now, 'groups': {}, 'not_shown': {}, 'hosts': [], 'counts': {}, 'next': []}
     stale_days, old_days = _thresholds(payloads)
     ledger_host = choose_ledger([(payload['host'], payload) for payload in payloads])
     rows = []
@@ -296,11 +382,20 @@ def board_view(stored, now):
         for name in core.BOARD_LEDGER_GROUPS:
             if isinstance(reported.get(name), int):
                 counts[name] = reported[name]
-    return {'generated_at': now, 'stale_days': stale_days, 'old_days': old_days,
+    view = {'generated_at': now, 'stale_days': stale_days, 'old_days': old_days,
             'groups': groups, 'not_shown': not_shown, 'hosts': hosts, 'counts': counts,
             'ledger_host': ledger_host}
+    view['next'] = next_up(view)
+    return view
 
 
 def render(stored, now, budget=RESPONSE_BUDGET):
-    """The exact bytes GET /api/waiting sends, trimmed to `budget` (W11)."""
-    return dumps(_trim(board_view(stored, now), budget)).encode()
+    """The exact bytes GET /api/waiting sends, trimmed to `budget` (W11).
+
+    `next` is ranked before the trim; a listed row the trim removed is
+    dropped from it and not replaced (plan I1, 4.1).
+    """
+    view = _trim(board_view(stored, now), budget)
+    present = {row.get('key') for rows in view['groups'].values() for row in rows}
+    view['next'] = [entry for entry in view.get('next') or [] if entry['key'] in present]
+    return dumps(view).encode()
