@@ -295,8 +295,10 @@ def _state(row):
     if kind == 'pr':
         if row.get('draft') is True:
             return 'draft'
-        return {'fail': 'checks failing', 'cancel': 'checks failing', 'pending': 'checks pending',
-                'pass': 'checks pass', 'none': 'no checks'}.get(row.get('checks'), 'checks unknown')
+        # The same words as the page's Do next strip (app.js tasksOldestState).
+        return {'pass': 'checks pass', 'fail': 'checks failing', 'cancel': 'checks cancelled',
+                'pending': 'checks pending', 'skipping': 'checks skipped', 'none': 'no checks',
+                'unread': 'checks not read yet', 'unavailable': 'checks unavailable'}.get(row.get('checks'), 'checks unknown')
     return {'branch': 'not pushed', 'deploy': 'not deployed'}.get(kind, 'waiting')
 
 

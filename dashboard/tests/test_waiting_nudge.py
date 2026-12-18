@@ -808,3 +808,12 @@ def test_state_file_is_private_and_replaced_atomically(tmp_path, board):
     assert sorted(p.name for p in owner.state_path.parent.iterdir()) == ['nudge.json', 'nudge.lock']
     assert owner.state() == {'seen': [['l1', 'overdue']], 'last_sent': MON, 'outage_since': None,
                              'last_error_line': None}
+
+
+@pytest.mark.parametrize('checks, state', [('pass', 'checks pass'), ('fail', 'checks failing'),
+                                           ('cancel', 'checks cancelled'), ('pending', 'checks pending'),
+                                           ('skipping', 'checks skipped'), ('none', 'no checks'),
+                                           ('unread', 'checks not read yet'), ('unavailable', 'checks unavailable')])
+def test_13_oldest_pr_words_name_each_checks_state_like_the_page(checks, state):
+    row = {'kind': 'pr', 'draft': False, 'checks': checks, 'age_days': 30}
+    assert nudge.words('oldest', row, None) == 'sitting 30 days (' + state + '): finish, close or ignore'
