@@ -20,7 +20,10 @@ def test_waiting_fixture_has_every_check():
     titles = [row.get('title', '') for rows in groups.values() for row in rows]
     assert any('<script>' in title for title in titles)
     assert any(row['stale'] for rows in groups.values() for row in rows)
-    assert any(row['old'] for row in groups['later'])
+    # Ledger rows fold by the ledger's own stale mark; the server always sends
+    # old=False for them (W18), so the fixture must too or the page check lies.
+    assert any(row['stale'] and not row['old'] for row in groups['later'])
+    assert not any(row['old'] for rows in groups.values() for row in rows if row['kind'] == 'ledger')
     assert any(len(row['places']) > 1 for row in groups['look'])
     assert body['hosts'][0]['sources']['ledger']['state'] == 'failed'
     assert 'github.com/example/' in json.dumps(body)

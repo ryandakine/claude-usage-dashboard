@@ -1311,11 +1311,29 @@
     return isFiniteNum(value) && value > 0 ? value : 0;
   }
 
+  // A row folds into "N old items": ledger rows by the ledger's own stale mark
+  // (W18; the server sends old=false for them), git/PR rows by old_days.
+  function tasksIsOld(row) {
+    return row.kind === 'ledger' ? row.group === 'later' && row.stale === true : row.old === true;
+  }
+
+  // The ledger's own count of stale Later rows, so the header is right even
+  // when the server trimmed some of them; the rows on hand otherwise.
+  function tasksStaleLater(board) {
+    const hosts = Array.isArray(board && board.hosts) ? board.hosts : [];
+    const host = hosts.find((entry) => entry && entry.name === board.ledger_host);
+    const ledger = host && host.sources && host.sources.ledger;
+    if (ledger && isFiniteNum(ledger.stale_later)) {
+      return ledger.stale_later;
+    }
+    return tasksList(board, 'later').filter(tasksIsOld).length;
+  }
+
   function tasksHeader(board) {
     const ready = tasksCount(board, 'ready');
     const blocked = tasksCount(board, 'blocked');
     const look = tasksCount(board, 'look');
-    const laterOld = tasksList(board, 'later').filter((row) => row.old).length;
+    const laterOld = tasksStaleLater(board);
     const parts = [
       'Working ' + tasksCount(board, 'working'),
       'Waiting on you ' + tasksCount(board, 'needs-you') + ' + ' + ready,
@@ -1531,7 +1549,7 @@
     const old = [];
     for (const name of names) {
       for (const row of tasksList(board, name)) {
-        if (row.old) {
+        if (tasksIsOld(row)) {
           old.push(row);
         } else {
           fresh.push(row);

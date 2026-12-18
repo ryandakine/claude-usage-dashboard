@@ -1362,7 +1362,8 @@ body.zone-stop .weekly-panel {
 
   /* A new row after the six always-shown Claude sections and the accounts
      column, so neither of those moves. Warnings, when shown, stay in column 1. */
-  body.has-accounts .tasks-panel {
+  /* Same specificity as the column-1 rule above, and later, so it wins. */
+  body.has-accounts .dashboard-stack > .tasks-panel {
     grid-column: 1 / -1;
     grid-row: 8;
   }

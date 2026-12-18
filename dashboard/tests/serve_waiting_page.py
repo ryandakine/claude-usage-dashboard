@@ -81,7 +81,7 @@ def board():
                       id='01ARZ3NDEKTSV4RRFFQ69G5FAZ', lkind='ask', title='soon', project='example-app'),
                   row(kind='ledger', key='a10000000000000b', group='later', rank=1,
                       id='01ARZ3NDEKTSV4RRFFQ69G5FB0', lkind='ask', title='ancient note',
-                      project='example-app', since=NOW - 200 * DAY, age_days=200, stale=True, old=True)],
+                      project='example-app', since=NOW - 200 * DAY, age_days=200, stale=True)],
         'done-ish': [row(kind='ledger', key='a10000000000000c', group='done-ish', rank=0,
                          id='01ARZ3NDEKTSV4RRFFQ69G5FB1', lkind='ask', title='probably done',
                          project='example-app')],
