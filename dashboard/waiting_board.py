@@ -63,26 +63,37 @@ def merge_sources(previous, incoming):
     for name in core.BOARD_SOURCE_FIELDS:
         new = incoming['sources'][name]
         old = previous['sources'].get(name)
-        brought = [item for item in incoming['items'] if source_of(item) == name]
-        # A failed source that brings nothing keeps what the last scan stored,
-        # including when that scan had already failed once (W2). The new entry
-        # says what broke; the stored one still has the counts and last good time.
+        brought = [item for item in incoming['items']
+                   if source_of(item) == name and item.get('kind') != 'error']
+        # W2: a row disappears only after a successful scan stops reporting it.
+        # A failed or partial source keeps every stored row it did not bring
+        # again (the scanner normally re-sends them; after it loses its own
+        # saved state it cannot). A failed source that brings nothing keeps the
+        # stored entry's counts and last good time; the new entry says what broke.
         if new['state'] == 'failed' and not brought and old is not None:
             sources[name] = dict(old, state='failed', reason=new.get('reason'))
-            items.extend(item for item in previous['items'] if source_of(item) == name)
         else:
             sources[name] = new
-            items.extend(brought)
+        items.extend(brought)
+        if new['state'] in ('failed', 'partial'):
+            seen = {item.get('key') for item in brought}
+            items.extend(item for item in previous['items']
+                         if source_of(item) == name and item.get('kind') != 'error'
+                         and item.get('key') not in seen)
     items.extend(item for item in incoming['items'] if item.get('kind') == 'error')
     return dict(incoming, sources=sources, items=items)
 
 
-def _place(item, host):
-    """One host's observation of a row, for the merged `places` list."""
-    place = {'host': host}
-    if 'location' in item:
-        place['location'] = item['location']
-    return place
+def _places(item, host):
+    """One host's observations of a row: its location plus any other folders
+    the scanner merged into it (`locations`), for the merged `places` list."""
+    if 'location' not in item:
+        return [{'host': host}]
+    places = []
+    for location in [item['location'], *(item.get('locations') or [])]:
+        if location not in [place['location'] for place in places]:
+            places.append({'host': host, 'location': location})
+    return places
 
 
 def _same_place(places, place):
@@ -103,12 +114,12 @@ def merge_hosts(rows):
         if item.get('kind') == 'ledger' or key not in merged:
             order.append((host, key, item))
             if item.get('kind') != 'ledger':
-                merged[key] = dict(item, places=[_place(item, host)])
+                merged[key] = dict(item, places=_places(item, host))
             continue
         current = merged[key]
-        place = _place(item, host)
-        if not _same_place(current['places'], place):
-            current['places'].append(place)
+        for place in _places(item, host):
+            if not _same_place(current['places'], place):
+                current['places'].append(place)
         if item.get('kind') == 'branch' and current.get('kind') == 'branch':
             if (item.get('ahead'), item.get('behind')) != (current.get('ahead'), current.get('behind')):
                 current['counts_differ'] = True
@@ -120,7 +131,7 @@ def merge_hosts(rows):
                     current['state'] = 'diverged' if current['behind'] else 'ahead'
                     current['group'] = 'look' if current['behind'] else 'ready'
     ledger =[(host, item) for host, key, item in order if item.get('kind') == 'ledger']
-    return [merged[key] if item.get('kind') != 'ledger' else dict(item, places=[_place(item, host)])
+    return [merged[key] if item.get('kind') != 'ledger' else dict(item, places=_places(item, host))
             for host, key, item in order], ledger
 
 
@@ -132,8 +143,9 @@ def choose_ledger(hosts):
     """
     best = None
     for host, payload in hosts:
-        last = (payload.get('sources') or {}).get('ledger', {}).get('last_ok')
-        if last is None:
+        source = (payload.get('sources') or {}).get('ledger', {})
+        last = source.get('last_ok')
+        if last is None or source.get('state') == 'off':
             continue
         if best is None or (last, host) > best:
             best = (last, host)
@@ -150,8 +162,14 @@ def _mark(item, stale_days, old_days, now, silent):
     since = item.get('since')
     age = None if not isinstance(since, (int, float)) else max(0, now - since)
     item['age_days'] = None if age is None else int(age // 86400)
-    item['stale'] = bool(age is not None and age > stale_days * 86400)
-    item['old'] = bool(age is not None and age > old_days * 86400)
+    if item.get('kind') == 'ledger':
+        # W18: the ledger already judged staleness (untouched for a while);
+        # its old-Later fold uses that mark, not the row's age.
+        item['stale'] = item.get('stale') is True
+        item['old'] = False
+    else:
+        item['stale'] = bool(age is not None and age > stale_days * 86400)
+        item['old'] = bool(age is not None and age > old_days * 86400)
     item['silent'] = silent
     return item
 
@@ -259,6 +277,9 @@ def board_view(stored, now):
     not_shown = {name: 0 for name in (*core.BOARD_GROUPS, 'errors')}
     for payload in payloads:
         for name, count in (payload.get('not_shown') or {}).items():
+            # Ledger rows come from one host only (W20), so only its counts do.
+            if name in core.BOARD_LEDGER_GROUPS and payload['host'] != ledger_host:
+                continue
             if name in not_shown and isinstance(count, int):
                 not_shown[name] += count
     counts = {name: len(rows) + not_shown.get(name, 0) for name, rows in groups.items()}
