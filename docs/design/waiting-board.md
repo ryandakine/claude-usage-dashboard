@@ -227,6 +227,7 @@ Server and page (v3):
 - Working shows only items an agent claimed. A conversation that works without claiming shows nothing; making agents claim first is a separate plan.
 - The conversation is shown as its first 8 session characters, not a friendly name.
 - Ledger rows are as fresh as the last scan (5 minutes) and, on a machine other than the main one, as its last ledger sync.
+- Ledger tool (L1 to L4 built 2026-12-17, ledger repo commit 9bd9d16): one event carrying both an expired `board:working` tag and another board tag counts as untagged (the existing no-walk-back rule); a claim note whose `source` is not an object would crash `board --json` (none exist; claims are written only by `ledger claim`); test coverage lacks exact 6 h / 12 h boundaries, done-ish over claim, claim over an inferred idea, and recall showing claims.
 - The 273 old Later items stay old until a separate cleanup pass. The Ideas group depends on a leading word or a tag; ideas worded otherwise land in Needs work or Later.
 
 ## Change log
