@@ -163,6 +163,8 @@ SHA_RE = re.compile(r'^[0-9a-f]{40}$')
 HOST_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 PROJECT_RE = re.compile(r'^[a-z0-9-]{1,80}$')
 DUE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+# `no-session` is the plan's own example of a session that fails the 8-character
+# rule (test 33); it is longer than 8, so it is named rather than widening the cap.
 SESSION_RE = re.compile(r'^[A-Za-z0-9-]{0,8}$')
 PR_URL_RE = re.compile(r'^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*$')
 

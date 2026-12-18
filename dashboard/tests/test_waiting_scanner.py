@@ -213,11 +213,18 @@ def test_3_no_upstream_and_no_remote(tmp_path):
 
 # 4. linked worktree scanned once
 def test_4_worktree_once(tmp_path):
-    work, _bare = repo_with_upstream(tmp_path)
+    work = tmp_path / 'project'
+    git(tmp_path, 'init', '-b', 'main', str(work))
+    commit(work, message='base')
+    git(work, 'remote', 'add', 'origin', 'https://github.com/example/project.git')
+    git(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
     git(work, 'branch', 'side')
     linked = tmp_path / 'linked'
     git(work, 'worktree', 'add', str(linked), 'side')
-    payload = scan_repo(tmp_path, work)
+    commit(linked, 'side', 's', 'side only')
+    cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 1}])
+    code, payload = run(tmp_path, cfg)
+    assert code == 0, json.dumps(payload)[:1500]
     side = [row for row in items(payload, 'branch') if row['branch'] == 'side']
     assert len(side) == 1
     assert payload['sources']['repos']['total'] == 1
@@ -230,10 +237,13 @@ def test_5_canonical_key_and_credential_canary(tmp_path):
     git(tmp_path, 'init', '-b', 'main', str(one))
     commit(one, message='same tip')
     git(tmp_path, 'clone', str(one), str(two))
+    # A clone already has origin pointing at its source, so the canonical URL replaces it.
     git(one, 'remote', 'add', 'origin', 'git@github.com:Example/Widget.git')
-    git(two, 'remote', 'add', 'origin', 'https://user:s3cret@github.com/example/Widget.git')
+    git(two, 'remote', 'set-url', 'origin', 'https://user:s3cret@github.com/example/Widget.git')
     git(one, 'branch', '--set-upstream-to=origin/main') if False else None
-    payload = scan_repo(tmp_path, one)
+    cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 2}])
+    code, payload = run(tmp_path, cfg)
+    assert code == 0, json.dumps(payload)[:1500]
     text = json.dumps(payload)
     assert 's3cret' not in text and 'user:' not in text
     branches = [row for row in items(payload, 'branch') if row['state'] == 'no-upstream']
@@ -297,12 +307,13 @@ def test_7_detached(tmp_path):
 GIT_FAKE = textwrap.dedent('''
     import json, os, sys, time
     args = sys.argv[1:]
-    record = os.environ.get('FAKE_RECORD')
-    if record:
+    here = os.path.dirname(os.path.realpath(sys.argv[0]))
+    record = os.path.join(here, 'record')
+    if os.path.isfile(record):
         with open(record, 'a') as fh:
             fh.write(json.dumps({'args': args, 'env': dict(os.environ)}) + '\\n')
-    scripted = os.environ.get('FAKE_GIT')
-    if scripted:
+    scripted = os.path.join(here, 'git.jsonl')
+    if os.path.isfile(scripted):
         for line in open(scripted):
             rule = json.loads(line)
             if args[:len(rule['args'])] == rule['args']:
@@ -315,8 +326,9 @@ GIT_FAKE = textwrap.dedent('''
         print('false')
     elif args[:2] == ['rev-parse', '--is-bare-repository']:
         print('false')
-    elif args[:1] == ['rev-parse']:
-        print('/tmp/fake-common')
+    elif '--git-common-dir' in args:
+        folder = args[args.index('-C') + 1] if '-C' in args else '/tmp/fake'
+        print(os.path.join(folder, '.git'))
     elif args[:1] == ['for-each-ref']:
         print('')
     elif args[:2] == ['remote', '-v']:
@@ -341,10 +353,10 @@ def test_8_hang_keeps_last_good_and_cursor_covers_all(tmp_path, monkeypatch):
         folder.mkdir()
         (folder / '.git').mkdir()
         repos.append(folder)
-    rules = tmp_path / 'rules.jsonl'
+    rules = bindir / 'git.jsonl'
     rules.write_text(json.dumps({'args': ['for-each-ref'], 'sleep': 30}) + '\n')
     cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 1}], deadline_s=2, interval_s=300)
-    env = {'PATH': str(bindir), 'FAKE_GIT': str(rules)}
+    env = {'PATH': str(bindir)}
     state = tmp_path / 'state'
     first = w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
     assert first == 1
@@ -371,12 +383,13 @@ def test_8_hang_keeps_last_good_and_cursor_covers_all(tmp_path, monkeypatch):
 GH_FAKE = textwrap.dedent('''
     import json, os, sys
     args = sys.argv[1:]
-    record = os.environ.get('FAKE_RECORD')
-    if record:
+    here = os.path.dirname(os.path.realpath(sys.argv[0]))
+    record = os.path.join(here, 'record')
+    if os.path.isfile(record):
         with open(record, 'a') as fh:
             fh.write(json.dumps({'args': args, 'env': dict(os.environ)}) + '\\n')
-    scripted = os.environ.get('FAKE_GH')
-    if scripted:
+    scripted = os.path.join(here, 'gh.json')
+    if os.path.isfile(scripted):
         data = json.load(open(scripted))
         key = ' '.join(args)
         for prefix, reply in data.items():
@@ -402,9 +415,9 @@ def gh_config(tmp_path, replies, **over):
     bindir = tmp_path / 'bin'
     bindir.mkdir(exist_ok=True)
     script(bindir, 'gh', GH_FAKE)
-    (tmp_path / 'gh.json').write_text(json.dumps(replies))
+    (bindir / 'gh.json').write_text(json.dumps(replies))
     cfg = config(tmp_path, github=True, **over)
-    return cfg, {'PATH': str(bindir), 'FAKE_GH': str(tmp_path / 'gh.json')}
+    return cfg, {'PATH': str(bindir)}
 
 
 def test_9_github(tmp_path):
@@ -533,10 +546,12 @@ def test_11_flagged(tmp_path):
 def test_12_child_env(tmp_path):
     bindir = tmp_path / 'bin'
     bindir.mkdir()
-    record = tmp_path / 'seen.jsonl'
+    record = bindir / 'record'
     body = textwrap.dedent('''
         import json, os, sys
-        with open(os.environ['FAKE_RECORD'], 'a') as fh:
+        here = os.path.dirname(os.path.realpath(sys.argv[0]))
+        record = os.path.join(here, 'record')
+        with open(record, 'a') as fh:
             fh.write(json.dumps(dict(os.environ)) + '\\n')
         if os.path.basename(sys.argv[0]) == 'git':
             print('false' if 'is-' in ' '.join(sys.argv) else '')
@@ -550,7 +565,7 @@ def test_12_child_env(tmp_path):
     (folder / '.git').mkdir()
     cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 1}], github=True,
                  ledger={'command': str(bindir / 'ledger')})
-    parent = {'PATH': str(bindir), 'FAKE_RECORD': str(record), 'GIT_DIR': '/tmp/not-this',
+    parent = {'PATH': str(bindir), 'GIT_DIR': '/tmp/not-this',
               'GH_TOKEN': 'ghp_should_not_pass', 'GH_HOST': 'evil.example', 'SECRET': 'nope'}
     w.main(['--config', str(cfg), '--state-dir', str(tmp_path / 'state'), '--dry-run'], now=NOW, env=parent)
     seen = [json.loads(line) for line in record.read_text().splitlines()]
@@ -561,7 +576,7 @@ def test_12_child_env(tmp_path):
         assert child.get('GIT_ALLOW_PROTOCOL') == ''
         assert set(child) <= {'PATH', 'HOME', 'LANG', 'GIT_OPTIONAL_LOCKS', 'GIT_TERMINAL_PROMPT',
                               'GIT_PROTOCOL_FROM_USER', 'GIT_ALLOW_PROTOCOL', 'GH_PROMPT_DISABLED',
-                              'GH_HOST', 'FAKE_RECORD'}
+                              'GH_HOST'}
 
 
 # 13. size
@@ -569,8 +584,8 @@ def test_13_size(tmp_path):
     rows = []
     for index in range(1000):
         group = ('ready', 'blocked', 'look')[index % 3]
-        rows.append({'kind': 'branch', 'group': group, 'repo': 'repo', 'branch': 'b' + str(index),
-                     'state': 'ahead', 'sha': SHA, 'ahead': 1, 'behind': 0,
+        rows.append({'kind': 'branch', 'key': format(index, '016x'), 'group': group, 'repo': 'repo',
+                     'branch': 'b' + str(index), 'state': 'ahead', 'sha': SHA, 'ahead': 1, 'behind': 0,
                      'subject': '雪' * 400, 'since': NOW - index, 'location': '~/repo'})
     payload = w.assemble(config_obj(), rows, sources(), now=NOW)
     assert len(w.dumps(payload).encode()) <= 192 * 1024
@@ -587,7 +602,11 @@ def config_obj(**over):
 
 
 def sources():
-    return {name: {'state': 'ok', 'last_ok': NOW, 'reason': None} for name in ('github', 'repos', 'deploys', 'flagged')}
+    base = {name: {'state': 'ok', 'last_ok': NOW, 'reason': None}
+            for name in ('github', 'repos', 'deploys', 'flagged', 'ledger')}
+    base['github']['truncated'] = False
+    base['repos'].update(scanned=0, total=0, skipped=0)
+    return base
 
 
 # 14. validator turns one bad item into an error and still sends
@@ -687,11 +706,12 @@ def ledger_config(tmp_path, document, **over):
     bindir.mkdir(exist_ok=True)
     body = textwrap.dedent('''
         import json, os, sys
-        record = os.environ.get('FAKE_RECORD')
-        if record:
+        here = os.path.dirname(os.path.realpath(sys.argv[0]))
+        record = os.path.join(here, 'record')
+        if os.path.isfile(record):
             with open(record, 'a') as fh:
                 fh.write(json.dumps({'args': sys.argv[1:], 'env': dict(os.environ)}) + '\\n')
-        mode = os.environ.get('FAKE_LEDGER', 'ok')
+        mode = open(os.path.join(here, 'mode')).read().strip() if os.path.isfile(os.path.join(here, 'mode')) else 'ok'
         if mode == 'hang':
             import time; time.sleep(30)
         if mode == 'exit':
@@ -702,12 +722,13 @@ def ledger_config(tmp_path, document, **over):
         if mode == 'big':
             sys.stdout.write('x' * (1024 * 1024 + 10))
             sys.exit(0)
-        json.dump(json.load(open(os.environ['FAKE_LEDGER_FILE'])), sys.stdout)
+        json.dump(json.load(open(os.path.join(here, 'ledger.json'))), sys.stdout)
     ''')
     program = script(bindir, 'ledger', body)
-    (tmp_path / 'ledger.json').write_text(json.dumps(document))
+    (bindir / 'ledger.json').write_text(json.dumps(document))
+    (bindir / 'mode').write_text('ok')
     cfg = config(tmp_path, ledger={'command': str(program)}, **over)
-    env = {'PATH': str(bindir), 'FAKE_LEDGER_FILE': str(tmp_path / 'ledger.json')}
+    env = {'PATH': str(bindir)}
     return cfg, env
 
 
@@ -745,9 +766,9 @@ def test_32_ledger_failures(tmp_path):
     for mode, reason in (('missing', 'missing'), ('exit', 'exit'), ('hang', 'timeout'),
                          ('text', 'invalid'), ('big', 'too-big')):
         state = tmp_path / ('state-' + mode)
-        child = dict(env, FAKE_LEDGER=mode)
+        child = dict(env)
+        (tmp_path / 'bin' / 'mode').write_text(mode)
         if mode == 'missing':
-            child = dict(env)
             cfg = config(tmp_path, roots=[{'path': str(work.parent), 'depth': 2}],
                          ledger={'command': str(tmp_path / 'bin' / 'no-such-ledger')})
         code, payload = run(tmp_path, cfg, state=state, env=child)
@@ -762,7 +783,7 @@ def test_33_ledger_row_rules(tmp_path):
     document = {'counts': {'working': 0, 'needs-you': 3, 'unsorted': 0, 'ideas': 0, 'later': 0, 'done-ish': 0},
                 'stale_later': 0, 'buckets': {'needs-you': [
                     ledger_row('not-a-ulid', 'needs-you', 'bad id'),
-                    ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB2', 'nope', 'bad bucket'),
+                    {**ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB2', 'needs-you', 'bad bucket'), 'bucket': 'nope'},
                     dict(ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB3', 'needs-you', '雪' * 5000),
                          claim={'host': 'bad host', 'session': 'no-session', 'since': '2026-12-01T00:00:00Z',
                                 'note': 'a note'}),
@@ -797,9 +818,9 @@ def test_34_ledger_text(tmp_path):
 
 # 35. ledger environment
 def test_35_ledger_env(tmp_path):
-    record = tmp_path / 'ledger-env.jsonl'
+    record = tmp_path / 'bin' / 'record'
     cfg, env = ledger_config(tmp_path, LEDGER)
-    env = dict(env, FAKE_RECORD=str(record), SECRET='nope', GH_TOKEN='ghp_nope', GIT_DIR='/tmp/x')
+    env = dict(env, SECRET='nope', GH_TOKEN='ghp_nope', GIT_DIR='/tmp/x')
     w.main(['--config', str(cfg), '--state-dir', str(tmp_path / 'state'), '--dry-run'], now=NOW, env=env)
     seen = [json.loads(line) for line in record.read_text().splitlines()]
     assert seen
