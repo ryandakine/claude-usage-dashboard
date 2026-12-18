@@ -1,0 +1,274 @@
+"""Merge stored waiting-board payloads into the view GET /api/waiting returns.
+
+Pure: no sockets, no files. The server stores one payload per host and asks
+this module to merge them. Git and PR rows with the same key from two hosts
+become one row (W9); ledger rows never do (W20). A source that arrives
+`failed` keeps the items its previous payload reported (W2), and a payload
+whose every source is `failed` (a config error) keeps every source's items.
+"""
+import json
+
+try:
+    from . import usage_core as core
+except ImportError:
+    import usage_core as core
+
+
+MAX_HOSTS = 8
+RESPONSE_BUDGET = 1024 * 1024
+GROUP_ORDER = ('working', 'needs-you', 'ready', 'blocked', 'look',
+               'needs-work', 'ideas', 'later', 'done-ish')
+TEXT_FIELDS = ('title', 'subject', 'headline')
+
+
+def dumps(payload):
+    """The serializer the response is measured and sent with (W11)."""
+    return json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+
+
+def source_of(item):
+    return {'pr': 'github', 'branch': 'repos', 'repo': 'repos', 'deploy': 'deploys',
+            'flagged': 'flagged', 'ledger': 'ledger'}.get(item.get('kind'), item.get('source'))
+
+
+def config_error(payload):
+    """A config error: every source failed, and the payload says why (section 4.4).
+
+    Judged from the payload as sent, not from stored state. A source kept from
+    an earlier scan is marked failed too, so stored state alone cannot show it.
+    """
+    return any(item.get('kind') == 'error' and item.get('reason') == 'config'
+               for item in payload.get('items') or [])
+
+
+def merge_sources(previous, incoming):
+    """Replace each source, except a failed one, which keeps its last good items.
+
+    `previous` and `incoming` are stored payloads for one host. Returns the
+    payload to store. The first payload is stored as sent, even when a source
+    failed: there is nothing older to keep.
+    """
+    if previous is None:
+        return incoming
+    if config_error(incoming):
+        # A bad config edit must not empty the board (section 4.4): keep every
+        # source's last good items, mark each source failed, and keep the error.
+        kept = [item for item in previous['items'] if item.get('kind') != 'error']
+        sources = {name: dict(source, state='failed', reason='config')
+                   for name, source in previous['sources'].items()}
+        return dict(previous, scanned_at=incoming['scanned_at'], sources=sources,
+                    items=kept + [item for item in incoming['items'] if item.get('kind') == 'error'])
+    items = []
+    sources = {}
+    for name in core.BOARD_SOURCE_FIELDS:
+        new = incoming['sources'][name]
+        old = previous['sources'].get(name)
+        brought = [item for item in incoming['items'] if source_of(item) == name]
+        # A failed source that brings nothing keeps what the last scan stored,
+        # including when that scan had already failed once (W2). The new entry
+        # says what broke; the stored one still has the counts and last good time.
+        if new['state'] == 'failed' and not brought and old is not None:
+            sources[name] = dict(old, state='failed', reason=new.get('reason'))
+            items.extend(item for item in previous['items'] if source_of(item) == name)
+        else:
+            sources[name] = new
+            items.extend(brought)
+    items.extend(item for item in incoming['items'] if item.get('kind') == 'error')
+    return dict(incoming, sources=sources, items=items)
+
+
+def _place(item, host):
+    """One host's observation of a row, for the merged `places` list."""
+    place = {'host': host}
+    if 'location' in item:
+        place['location'] = item['location']
+    return place
+
+
+def _same_place(places, place):
+    return any(seen['host'] == place['host'] and seen.get('location') == place.get('location')
+               for seen in places)
+
+
+def merge_hosts(rows):
+    """Merge git/PR rows that share a key; leave every other row alone (W9, W20).
+
+    `rows` are `(host, item)` in host order. Two observations of one key that
+    disagree on ahead/behind show the larger of each and `counts_differ`.
+    """
+    merged = {}
+    order = []
+    for host, item in rows:
+        key = item.get('key')
+        if item.get('kind') == 'ledger' or key not in merged:
+            order.append((host, key, item))
+            if item.get('kind') != 'ledger':
+                merged[key] = dict(item, places=[_place(item, host)])
+            continue
+        current = merged[key]
+        place = _place(item, host)
+        if not _same_place(current['places'], place):
+            current['places'].append(place)
+        if item.get('kind') == 'branch' and current.get('kind') == 'branch':
+            if (item.get('ahead'), item.get('behind')) != (current.get('ahead'), current.get('behind')):
+                current['counts_differ'] = True
+                current['ahead'] = max(current.get('ahead') or 0, item.get('ahead') or 0)
+                current['behind'] = max(current.get('behind') or 0, item.get('behind') or 0)
+    ledger = [(host, item) for host, key, item in order if item.get('kind') == 'ledger']
+    return [merged[key] if item.get('kind') != 'ledger' else dict(item, places=[_place(item, host)])
+            for host, key, item in order], ledger
+
+
+def choose_ledger(hosts):
+    """The one host whose ledger source has the newest `last_ok` (W20).
+
+    `hosts` are `(host, payload)` pairs. A ledger source with no `last_ok`
+    never wins. Returns the host name, or None when nobody has a good ledger.
+    """
+    best = None
+    for host, payload in hosts:
+        last = (payload.get('sources') or {}).get('ledger', {}).get('last_ok')
+        if last is None:
+            continue
+        if best is None or (last, host) > best:
+            best = (last, host)
+    return None if best is None else best[1]
+
+
+def _thresholds(payloads):
+    """Stale and old days from the payload with the newest `scanned_at` (4.4)."""
+    newest = max(payloads, key=lambda payload: (payload.get('scanned_at') or 0, payload.get('host') or ''))
+    return newest.get('stale_days', 14), newest.get('old_days', 120)
+
+
+def _mark(item, stale_days, old_days, now, silent):
+    since = item.get('since')
+    age = None if not isinstance(since, (int, float)) else max(0, now - since)
+    item['age_days'] = None if age is None else int(age // 86400)
+    item['stale'] = bool(age is not None and age > stale_days * 86400)
+    item['old'] = bool(age is not None and age > old_days * 86400)
+    item['silent'] = silent
+    return item
+
+
+def _silent(payload, now):
+    scanned = payload.get('scanned_at')
+    interval = payload.get('interval_s')
+    if not isinstance(scanned, (int, float)) or not isinstance(interval, (int, float)):
+        return False
+    return now - scanned > 3 * interval
+
+
+def _sort_key(item):
+    group = GROUP_ORDER.index(item['group']) if item.get('group') in GROUP_ORDER else len(GROUP_ORDER)
+    if item.get('kind') == 'ledger':
+        return (group, item.get('rank') if isinstance(item.get('rank'), int) else 10**9, item.get('key') or '')
+    since = item.get('since')
+    return (group, 1 if since is None else 0, since if isinstance(since, (int, float)) else 0, item.get('key') or '')
+
+
+def _drop_first(row):
+    """Rows the trim sacrifices before the others: stale Later rows, then the oldest."""
+    stale_later = row.get('kind') == 'ledger' and row.get('group') == 'later' and row.get('stale')
+    return (0 if stale_later else 1, row.get('since') or 0)
+
+
+def _trim(board, budget):
+    """Trim the response to `budget` bytes: text first, then rows past 20 per group (W11).
+
+    Each group keeps its newest rows, except a ledger group, which keeps the
+    ledger's own order. Stale Later rows lose their text, then their place,
+    before any other row does (W18).
+    """
+    size = len(dumps(board).encode())
+    if size <= budget:
+        return board
+    groups = board['groups']
+
+    def sacrifice(name):
+        rows = groups.get(name) or []
+        if name in core.BOARD_LEDGER_GROUPS:
+            return list(rows)
+        return sorted(rows, key=_drop_first)
+
+    for name in GROUP_ORDER:
+        for row in sacrifice(name):
+            if size <= budget:
+                return board
+            before = len(dumps(row).encode())
+            for field in TEXT_FIELDS:
+                row.pop(field, None)
+            claim = row.get('claim')
+            if isinstance(claim, dict):
+                claim.pop('note', None)
+            size -= before - len(dumps(row).encode())
+    for floor in (20, 0):
+        for name in GROUP_ORDER:
+            rows = groups.get(name) or []
+            order = sacrifice(name)
+            while size > budget and len(rows) > floor and order:
+                row = order.pop(0)
+                rows.remove(row)
+                count = board['not_shown'].get(name, 0)
+                board['not_shown'][name] = count + 1
+                size -= len(dumps(row).encode())
+                size += len(str(count + 1)) - len(str(count))
+    return board
+
+
+def board_view(stored, now):
+    """The body of GET /api/waiting, before the byte trim.
+
+    `stored` is a list of `(received_at, payload)` in host order, at most
+    `MAX_HOSTS` of them (the newest by `received_at`).
+    """
+    # The eight newest reports; a tie on arrival time breaks by host name.
+    stored = sorted(stored, key=lambda pair: (-pair[0], pair[1].get('host') or ''))[:MAX_HOSTS]
+    stored.sort(key=lambda pair: pair[1].get('host') or '')
+    payloads = [payload for _, payload in stored]
+    if not payloads:
+        return {'generated_at': now, 'groups': {}, 'not_shown': {}, 'hosts': [], 'counts': {}}
+    stale_days, old_days = _thresholds(payloads)
+    ledger_host = choose_ledger([(payload['host'], payload) for payload in payloads])
+    rows = []
+    hosts = []
+    for received_at, payload in stored:
+        host = payload['host']
+        silent = _silent(payload, now)
+        hosts.append({'name': host, 'received_at': received_at, 'scanned_at': payload.get('scanned_at'),
+                      'silent': silent, 'sources': payload.get('sources') or {}})
+        for item in payload.get('items') or []:
+            if item.get('kind') == 'error':
+                continue
+            if item.get('kind') == 'ledger' and host != ledger_host:
+                continue
+            rows.append((host, dict(item)))
+    merged, _ledger = merge_hosts(rows)
+    silent_hosts = {host['name'] for host in hosts if host['silent']}
+    for item in merged:
+        reporting = [place['host'] for place in item.get('places') or []]
+        _mark(item, stale_days, old_days, now, bool(reporting) and all(name in silent_hosts for name in reporting))
+    merged.sort(key=_sort_key)
+    groups = {name: [] for name in GROUP_ORDER}
+    for item in merged:
+        groups.setdefault(item.get('group'), []).append(item)
+    not_shown = {name: 0 for name in (*core.BOARD_GROUPS, 'errors')}
+    for payload in payloads:
+        for name, count in (payload.get('not_shown') or {}).items():
+            if name in not_shown and isinstance(count, int):
+                not_shown[name] += count
+    counts = {name: len(rows) + not_shown.get(name, 0) for name, rows in groups.items()}
+    if ledger_host is not None:
+        ledger = next(payload['sources']['ledger'] for payload in payloads if payload['host'] == ledger_host)
+        reported = ledger.get('counts') or {}
+        for name in core.BOARD_LEDGER_GROUPS:
+            if isinstance(reported.get(name), int):
+                counts[name] = reported[name]
+    return {'generated_at': now, 'stale_days': stale_days, 'old_days': old_days,
+            'groups': groups, 'not_shown': not_shown, 'hosts': hosts, 'counts': counts,
+            'ledger_host': ledger_host}
+
+
+def render(stored, now, budget=RESPONSE_BUDGET):
+    """The exact bytes GET /api/waiting sends, trimmed to `budget` (W11)."""
+    return dumps(_trim(board_view(stored, now), budget)).encode()
