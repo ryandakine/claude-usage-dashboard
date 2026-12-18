@@ -45,8 +45,7 @@ def test_every_fixture_variant_is_what_the_server_builds():
 def test_do_next_fixtures_cover_every_reason_and_an_empty_strip():
     reasons = [entry['why'] for name in ('waiting-next.json', 'waiting-next-b.json')
                for entry in _fixture(name)['next']]
-    assert sorted(reasons) == sorted(['overdue', 'due-soon', 'pr-ready', 'not-deployed', 'oldest',
-                                      'unpushed', 'waiting'])
+    assert set(reasons) == {'overdue', 'due-soon', 'pr-ready', 'not-deployed', 'oldest', 'unpushed', 'waiting'}
     assert _fixture('waiting-empty-next.json')['next'] == []
 
 
@@ -67,3 +66,8 @@ def test_do_next_fixture_has_the_rows_the_browser_check_needs():
         assert any(row['stale'] for row in body['groups'][group]), group
     assert any(row['kind'] == 'flagged' for row in body['groups']['ready'])
     assert any(row['kind'] == 'deploy' for row in body['groups']['ready'])
+    small = [row for row in body['groups']['ready'] if row.get('repo') == 'small']
+    assert len(small) == 4 and not any(row['stale'] for row in small)
+    quiet = _fixture('waiting-next-b.json')
+    untitled = [row for row in quiet['groups']['needs-you'] if 'title' not in row]
+    assert untitled and untitled[0]['key'] in [entry['key'] for entry in quiet['next']]

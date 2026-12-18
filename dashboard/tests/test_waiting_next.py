@@ -6,7 +6,7 @@ import pytest
 
 from dashboard import waiting_board as board
 from dashboard.tests.test_server import NOW
-from dashboard.tests.test_waiting_server import ingest, payload, read, running, store  # noqa: F401
+from dashboard.tests.test_waiting_server import ingest, ledger, payload, read, running, store  # noqa: F401
 from dashboard.tests.test_waiting_scanner import pr_item
 
 DAY = 86400
@@ -263,3 +263,44 @@ def test_next_is_in_the_served_response(running):
     code, body = read(port)
     assert code == 200
     assert body['next'] == [{'key': 'a' * 16, 'why': 'pr-ready'}]
+
+
+# --- review 2 (Codex) ------------------------------------------------------------
+
+def test_2_a_pr_with_unknown_draft_state_is_never_pr_ready():
+    item = pr('p')
+    del item['draft']
+    assert whys(board.next_up(view([item]))) == [('p', 'oldest')]
+
+
+def test_4_slot_five_comes_from_the_tiers_when_the_oldest_is_already_listed():
+    rows = [pr('oldest-pr', since=NOW - 3 * DAY)] + [ask(f'a{n}', n, overdue=True) for n in range(2)]
+    rows += [row('dep', 'deploy', 'ready', behind=1, since=NOW - DAY), ask('w', 9)]
+    assert whys(board.next_up(view(rows))) == [('a0', 'overdue'), ('a1', 'overdue'), ('oldest-pr', 'pr-ready'),
+                                               ('dep', 'not-deployed'), ('w', 'waiting')]
+
+
+def _cached_and_live(first, second):
+    """The same PR seen by two hosts: `first` kept a passing copy from before its
+    GitHub scan failed; `second` scanned it just now and its checks fail."""
+    cached = dict(pr_item(7), key='e' * 16, since=NOW - DAY, checks='pass', group='ready')
+    live = dict(cached, checks='fail', group='blocked')
+    stale_body = payload(first, [cached])
+    stale_body['sources']['github']['state'] = 'failed'
+    return [(NOW, stale_body), (NOW, payload(second, [live]))]
+
+
+@pytest.mark.parametrize('first, second', [('alpha', 'beta'), ('beta', 'alpha')])
+def test_2_a_healthy_hosts_copy_wins_over_a_failed_hosts_cached_copy(first, second):
+    body = json.loads(board.render(_cached_and_live(first, second), NOW))
+    merged = [row for rows in body['groups'].values() for row in rows if row['key'] == 'e' * 16]
+    assert [(row['group'], row['checks']) for row in merged] == [('blocked', 'fail')]
+    assert ('e' * 16, 'pr-ready') not in whys(body['next'])
+
+
+def test_1_ledger_ties_follow_rank_through_the_real_view():
+    asks = [dict(ledger(f'01ARZ3NDEKTSV4RRFFQ69G5F{suffix}', 'needs-you', rank), overdue=True)
+            for suffix, rank in (('A2', 2), ('A0', 0), ('A1', 1))]
+    body = json.loads(board.render([(NOW, payload(items=asks))], NOW))
+    ranks = {row['key']: row['rank'] for row in body['groups']['needs-you']}
+    assert [ranks[key] for key in keys(body['next'])] == [0, 1, 2]

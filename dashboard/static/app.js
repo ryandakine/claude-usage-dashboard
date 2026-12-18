@@ -1687,13 +1687,11 @@
     if (row.draft) {
       return 'draft';
     }
-    if (row.checks === 'fail' || row.checks === 'cancel') {
-      return 'checks failing';
-    }
-    if (row.checks === 'pass') {
-      return 'checks pass';
-    }
-    return row.checks === 'none' ? 'no checks' : 'checks pending';
+    const checks = {
+      pass: 'checks pass', fail: 'checks failing', cancel: 'checks cancelled', pending: 'checks pending',
+      skipping: 'checks skipped', none: 'no checks', unread: 'checks not read yet', unavailable: 'checks unavailable'
+    };
+    return checks[row.checks] || 'checks unknown';
   }
 
   // The reason words of plan 4.1, from the row's own fields and the entry's days.

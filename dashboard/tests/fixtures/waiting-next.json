@@ -274,6 +274,102 @@
       },
       {
         "kind": "branch",
+        "key": "b400000000000003",
+        "group": "ready",
+        "repo": "small",
+        "branch": "feat/small-3",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765817600,
+        "location": "~/small",
+        "subject": "work on feat/small-3",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/small"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b400000000000002",
+        "group": "ready",
+        "repo": "small",
+        "branch": "feat/small-2",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765821200,
+        "location": "~/small",
+        "subject": "work on feat/small-2",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/small"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b400000000000001",
+        "group": "ready",
+        "repo": "small",
+        "branch": "feat/small-1",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765824800,
+        "location": "~/small",
+        "subject": "work on feat/small-1",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/small"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b400000000000000",
+        "group": "ready",
+        "repo": "small",
+        "branch": "feat/small-0",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765828400,
+        "location": "~/small",
+        "subject": "work on feat/small-0",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/small"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
         "key": "b200000000000004",
         "group": "ready",
         "repo": "big",
@@ -564,7 +660,7 @@
   "counts": {
     "working": 0,
     "needs-you": 4,
-    "ready": 13,
+    "ready": 17,
     "blocked": 2,
     "look": 2,
     "needs-work": 0,

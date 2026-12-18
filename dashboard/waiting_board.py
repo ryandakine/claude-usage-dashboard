@@ -302,7 +302,7 @@ def next_up(board, limit=NEXT_LIMIT):
             soon.append((row, 'due-soon', days))
     tiers += soon
     tiers += [(row, 'pr-ready', None) for row in _oldest_first(ready) if row.get('kind') == 'pr'
-              and row.get('draft') is not True and row.get('checks') in ('pass', 'none') and not row.get('stale')]
+              and row.get('draft') is False and row.get('checks') in ('pass', 'none') and not row.get('stale')]
     tiers += [(row, 'not-deployed', None) for row in _oldest_first(ready) if row.get('kind') == 'deploy']
     tiers += [(row, 'unpushed', None) for row in _oldest_first(ready) if row.get('kind') == 'branch'
               and row.get('state') == 'ahead' and not row.get('stale')]
@@ -359,6 +359,11 @@ def board_view(stored, now):
             if item.get('kind') == 'ledger' and host != ledger_host:
                 continue
             rows.append((host, dict(item)))
+    failed = {(payload['host'], name) for payload in payloads
+              for name, source in (payload.get('sources') or {}).items() if source.get('state') == 'failed'}
+    # A failed source's rows are its last good scan. A healthy host's copy of
+    # the same key is newer, so it goes first and its fields win the merge.
+    rows.sort(key=lambda pair: (pair[0], source_of(pair[1])) in failed)
     merged, _ledger = merge_hosts(rows)
     silent_hosts = {host['name'] for host in hosts if host['silent']}
     for item in merged:

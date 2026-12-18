@@ -123,7 +123,8 @@ def next_payloads():
     Stale threshold 30 days. The strip lists an overdue ask with a script tag in
     its title, a due-soon ask, a ready PR, a deploy and the oldest blocked PR.
     Four asks share one project, one has no title (as a private item arrives).
-    One repo has 5 fresh and 5 stale ready branches; each git group has stale rows.
+    One repo has 5 fresh and 5 stale ready branches, another 4 fresh ones; each
+    git group has stale rows.
     """
     items = [
         dict(ledger_row('b100000000000001', 'needs-you', 0, '01ARZ3NDEKTSV4RRFFQ69G5FC0',
@@ -143,6 +144,8 @@ def next_payloads():
         ahead('b10000000000000a', 'scratch', 'feat/old', NOW - 50 * DAY, group='look', state='diverged', behind=3),
         ahead('b10000000000000b', 'scratch', 'feat/new', NOW - 2 * DAY, group='look', state='diverged', behind=1),
     ]
+    for n in range(4):
+        items.append(ahead('b4000000000000%02x' % n, 'small', 'feat/small-%d' % n, NOW - (n + 6) * 3600))
     for n in range(5):
         items.append(ahead('b2000000000000%02x' % n, 'big', 'feat/fresh-%d' % n, NOW - (n + 1) * 3600))
         items.append(ahead('b3000000000000%02x' % n, 'big', 'feat/stale-%d' % n, NOW - (40 + n) * DAY))
@@ -150,8 +153,11 @@ def next_payloads():
 
 
 def quiet_payloads():
-    """Do next with the two remaining reasons: a branch not pushed and an ask waiting."""
+    """Do next with the two remaining reasons: a branch not pushed and asks waiting,
+    one of them without a title (as a private item arrives)."""
     items = [ledger_row('c100000000000001', 'needs-you', 0, '01ARZ3NDEKTSV4RRFFQ69G5FD0', 'call the landlord'),
+             {k: v for k, v in ledger_row('c100000000000003', 'needs-you', 1, '01ARZ3NDEKTSV4RRFFQ69G5FD1', '').items()
+              if k != 'title'},
              ahead('c100000000000002', 'notes', 'feat/notes', NOW - 3 * DAY)]
     return [payload('laptop', items, good_ledger(items))]
 

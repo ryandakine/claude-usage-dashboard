@@ -1347,6 +1347,10 @@ body.zone-stop .weekly-panel {
   color: var(--text-primary);
 }
 
+.tasks-fold-button {
+  overflow-wrap: anywhere;
+}
+
 .tasks-fold {
   display: flex;
   flex-direction: column;

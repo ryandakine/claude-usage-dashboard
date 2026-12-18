@@ -25,6 +25,26 @@
         "age_days": 3,
         "old": false,
         "silent": false
+      },
+      {
+        "kind": "ledger",
+        "key": "c100000000000003",
+        "group": "needs-you",
+        "rank": 1,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FD1",
+        "lkind": "ask",
+        "since": 1765590800,
+        "overdue": false,
+        "stale": false,
+        "project": "example-app",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 3,
+        "old": false,
+        "silent": false
       }
     ],
     "ready": [
@@ -109,7 +129,7 @@
           "reason": null,
           "counts": {
             "working": 0,
-            "needs-you": 1,
+            "needs-you": 2,
             "needs-work": 0,
             "ideas": 0,
             "later": 0,
@@ -123,7 +143,7 @@
   ],
   "counts": {
     "working": 0,
-    "needs-you": 1,
+    "needs-you": 2,
     "ready": 1,
     "blocked": 0,
     "look": 0,
@@ -140,6 +160,10 @@
     },
     {
       "key": "c100000000000001",
+      "why": "waiting"
+    },
+    {
+      "key": "c100000000000003",
       "why": "waiting"
     }
   ]
