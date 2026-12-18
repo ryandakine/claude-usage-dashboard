@@ -44,7 +44,7 @@ MAX_FILE = 1024 * 1024
 MAX_BODY = 4 * 1024 * 1024
 MAX_CHARS = 600
 MAX_LINES = 3
-WEEK_GAP = 6 * 86400
+WEEK_DAYS = 6
 ERROR_GAP = 86400
 KIND_NAMES = {'ledger': 'ledger item', 'deploy': 'deploy', 'pr': 'PR', 'branch': 'branch'}
 
@@ -356,8 +356,10 @@ def entry_line(why, row, entry, detail):
 
 
 def _failed_everywhere(row, sources):
+    """True when no scan can confirm the row: no reporting host, or its ledger failed on every one
+    (the same rule as the server's Do next, waiting_board.next_up)."""
     reporting = [place.get('host') for place in row.get('places') or [] if isinstance(place, dict)]
-    return bool(reporting) and all(sources.get(host) == 'failed' for host in reporting)
+    return not reporting or all(sources.get(host) == 'failed' for host in reporting)
 
 
 def triggers(board):
@@ -450,8 +452,11 @@ def board_message(board, state, config, now, rt):
     seen = [pair for pair in state['seen'] if pair in current]
     known = set(seen)
     new = [pair for pair in pairs if pair not in known]
-    weekly = (DAYS[_local(now, rt).weekday()] == config['weekly_day']
-              and (state['last_sent'] is None or now - state['last_sent'] >= WEEK_GAP))
+    # Calendar days, not seconds: the 09:00 timer fires a few seconds earlier or
+    # later each day, and a send last Monday must not push Sunday's summary a week.
+    today = _local(now, rt).date()
+    weekly = (DAYS[today.weekday()] == config['weekly_day']
+              and (state['last_sent'] is None or (today - _local(state['last_sent'], rt).date()).days >= WEEK_DAYS))
     if not new and not weekly:
         return None, [], seen
     counts = board.get('counts') if isinstance(board.get('counts'), dict) else {}

@@ -262,6 +262,8 @@ def test_11_overdue_row_from_a_partly_failed_ledger_still_counts(tmp_path, board
     (SUN, SUN - 6 * DAY, True),
     (SUN, SUN - 5 * DAY, False),
     (SUN + DAY, SUN + DAY - 8 * DAY, False),
+    # The timer fires a few seconds early: six calendar days still count.
+    (SUN - 20, SUN - 6 * DAY + 10, True),
 ])
 def test_12_weekly_summary(tmp_path, board, at, last, sends):
     owner = Owner(tmp_path, board.url)
@@ -546,6 +548,11 @@ def linked_notifier(owner):
     owner.notifier.symlink_to(real)
 
 
+def relative_key(owner):
+    owner.config['read_key_file'] = 'keys/read-key'
+    owner.save()
+
+
 def relative_notifier(owner):
     owner.config['notify_command'] = 'bin/notify'
     owner.save()
@@ -578,7 +585,7 @@ def missing_server(owner):
 @pytest.mark.parametrize('breaks', [
     unknown_key, detail_true, funday, short_key, upper_key, readable_key, linked_key,
     writable_notifier, notifier_in_shared_dir, plain_notifier, linked_notifier, relative_notifier,
-    malformed_state, broken_state, readable_state, readable_config, missing_server,
+    malformed_state, broken_state, readable_state, readable_config, missing_server, relative_key,
 ])
 def test_15_config_errors_stop_before_any_request(tmp_path, board, capfd, breaks):
     owner = Owner(tmp_path, board.url)
@@ -711,7 +718,7 @@ def test_17_key_stays_out_of_the_log_when_the_fetch_raises(tmp_path, board, capf
 
 @pytest.mark.parametrize('server', [
     '{url}/board', '{url}/api', 'http://user:pw@{host}', 'http://@{host}', '{url}?x=1', '{url}#top',
-    'http://example.com', 'ftp://{host}', '{url}/ ', ' {url}', 'http://127.0.0.1:99999',
+    'http://example.com', 'ftp://{host}', '{url}/ ', ' {url}', 'http://127.0.0.1:99999', 'http://127.0.0.1:0',
 ])
 def test_17_bad_server_refused_before_any_request(tmp_path, board, server):
     host = board.url.split('://', 1)[1]
@@ -817,3 +824,27 @@ def test_state_file_is_private_and_replaced_atomically(tmp_path, board):
 def test_13_oldest_pr_words_name_each_checks_state_like_the_page(checks, state):
     row = {'kind': 'pr', 'draft': False, 'checks': checks, 'age_days': 30}
     assert nudge.words('oldest', row, None) == 'sitting 30 days (' + state + '): finish, close or ignore'
+
+
+# Review 1 (Ziggy)
+
+def test_11_an_overdue_ask_with_no_reporting_host_never_triggers(tmp_path, board):
+    owner = Owner(tmp_path, board.url)
+    board.serve(response([ledger('l1', overdue=True, places=[])], []))
+    assert owner.run(MON) == 0
+    assert owner.inbox() == []
+
+
+def test_13_duplicate_next_entries_give_one_line(tmp_path, board):
+    owner = Owner(tmp_path, board.url)
+    board.serve(response([pr('p1')], [nxt('p1', 'pr-ready'), nxt('p1', 'pr-ready')]))
+    assert owner.run(MON) == 0
+    assert owner.inbox() == ['Task board: 1 waiting on you, 0 overdue.\n- PR #12, checks pass']
+
+
+@pytest.mark.parametrize('detail', ['names', 'titles'])
+def test_13_a_next_entry_whose_row_was_trimmed_shows_reason_words_only(tmp_path, board, detail):
+    owner = Owner(tmp_path, board.url, detail=detail)
+    board.serve(response([], [nxt('gone', 'waiting')]))
+    assert owner.run(MON) == 0
+    assert owner.inbox()[0].split('\n')[1] == '- waiting on you'
