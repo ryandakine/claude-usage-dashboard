@@ -54,7 +54,9 @@ def merge_sources(previous, incoming):
         # A bad config edit must not empty the board (section 4.4): keep every
         # source's last good items, mark each source failed, and keep the error.
         kept = [item for item in previous['items'] if item.get('kind') != 'error']
-        sources = {name: dict(source, state='failed', reason='config')
+        # A source the owner switched off stays off: it has no rows to keep and
+        # must never compete for the ledger (W20).
+        sources = {name: source if source.get('state') == 'off' else dict(source, state='failed', reason='config')
                    for name, source in previous['sources'].items()}
         return dict(previous, scanned_at=incoming['scanned_at'], sources=sources,
                     items=kept + [item for item in incoming['items'] if item.get('kind') == 'error'])
@@ -74,6 +76,11 @@ def merge_sources(previous, incoming):
             sources[name] = dict(old, state='failed', reason=new.get('reason'))
         else:
             sources[name] = new
+        # Kept rows keep their last good time: a scanner that lost its saved
+        # state reports none, and W20 skips a ledger host without one.
+        if (new['state'] in ('failed', 'partial') and old is not None
+                and sources[name].get('last_ok') is None and old.get('last_ok') is not None):
+            sources[name] = dict(sources[name], last_ok=old['last_ok'])
         items.extend(brought)
         if new['state'] in ('failed', 'partial'):
             seen = {item.get('key') for item in brought}

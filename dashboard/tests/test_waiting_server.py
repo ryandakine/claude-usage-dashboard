@@ -498,3 +498,32 @@ def test_36_a_host_with_its_ledger_off_never_wins_the_ledger(running):
     board_now = read(port)[1]
     assert [row['title'] for row in rows(board_now, 'ledger')] == ['real task']
     assert board_now['not_shown']['later'] == 0
+
+
+# --- review 3 fixes (Gemini Neon, verification, 2026-12-18) -----------------
+
+def test_a_partial_source_without_a_last_good_time_keeps_the_stored_one(running):
+    # A scanner that lost its saved state sends a partial ledger with no
+    # last good time. The rows are kept (W2), so the source must keep its last
+    # good time too, or W20 skips the host and the kept rows never show.
+    port, _store = running
+    first = payload('laptop', [ledger('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'needs-you', 0, 'kept task')])
+    ingest(port, first)
+    partial = payload('laptop')
+    partial['sources']['ledger'].update(state='partial', reason='deadline', last_ok=None)
+    assert ingest(port, partial)[0] == 200
+    board_now = read(port)[1]
+    assert [row['title'] for row in rows(board_now, 'ledger')] == ['kept task']
+    host, = board_now['hosts']
+    assert host['sources']['ledger']['last_ok'] == first['sources']['ledger']['last_ok'] is not None
+
+
+def test_a_config_error_keeps_an_off_ledger_off(running):
+    port, _store = running
+    ingest(port, payload('laptop', [ledger('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'needs-you', 0, 'real task')]))
+    off = payload('other')
+    off['sources']['ledger'].update(state='off', last_ok=NOW + 10)
+    ingest(port, off)
+    broken = w._failed_payload(dict(config_obj(host='other')), 'config', NOW)
+    assert ingest(port, broken)[0] == 200
+    assert [row['title'] for row in rows(read(port)[1], 'ledger')] == ['real task']
