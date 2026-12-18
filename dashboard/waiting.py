@@ -6,6 +6,7 @@ sends one payload per run through the collector's opener, which refuses any
 URL that is not HTTPS (loopback HTTP is allowed) and never follows a redirect.
 """
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -16,6 +17,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.error import HTTPError, URLError
 
@@ -45,8 +47,8 @@ LEDGER_GROUPS = {'working': 'working', 'needs-you': 'needs-you', 'unsorted': 'ne
                  'needs-work': 'needs-work', 'ideas': 'ideas', 'later': 'later', 'done-ish': 'done-ish'}
 CHECKS_RANK = {'fail': 5, 'cancel': 4, 'pending': 3, 'pass': 2, 'skipping': 1}
 SEARCHES = ('author', 'review-requested', 'assignee')
-REF_FORMAT = '%00'.join(('%(refname)', '%(upstream:short)', '%(upstream:track)',
-                         '%(push:short)', '%(push:track)', '%(objectname)', '%(committerdate:unix)',
+REF_FORMAT = '%00'.join(('%(refname)', '%(upstream)', '%(upstream:track)',
+                         '%(push)', '%(push:track)', '%(objectname)', '%(committerdate:unix)',
                          '%(subject)'))
 
 
@@ -220,13 +222,22 @@ def find_programs(env):
 # --- config -----------------------------------------------------------------
 
 def load_config(path):
+    return _parse_config(_read_config(path))
+
+
+def _read_config(path):
     try:
-        raw = json.loads(Path(path).read_text())
+        return json.loads(Path(path).read_text())
     except (OSError, ValueError):
         raise ValueError('config')
+
+
+def _parse_config(raw):
     if not isinstance(raw, dict) or set(raw) - CONFIG_KEYS:
         raise ValueError('config')
     try:
+        if not isinstance(raw['server'], str):
+            raise ValueError('config')
         server = collector.validate_url(raw['server'])
         host = raw['host']
         if not isinstance(host, str) or not core.HOST_RE.fullmatch(host):
@@ -245,7 +256,7 @@ def load_config(path):
         if len(roots) > 20:
             raise ValueError('config')
         deploys = [_pair(entry, DEPLOY_KEYS, 'name', 'checkout') for entry in raw.get('deploys', [])]
-        flagged = [_pair(entry, FLAG_KEYS, 'file', 'heading') for entry in raw.get('flagged', [])]
+        flagged = [_pair(entry, FLAG_KEYS, 'heading', 'file') for entry in raw.get('flagged', [])]
         if len(deploys) > 50 or len(flagged) > 10:
             raise ValueError('config')
         ignore = raw.get('ignore', [])
@@ -282,12 +293,12 @@ def _root(entry):
     return {'path': _expand(entry['path']), 'depth': depth}
 
 
-def _pair(entry, keys, first, second):
+def _pair(entry, keys, label, path):
     if not isinstance(entry, dict) or set(entry) != keys:
         raise ValueError('config')
-    if not isinstance(entry[first], str) or not isinstance(entry[second], str):
+    if not isinstance(entry[label], str) or not isinstance(entry[path], str):
         raise ValueError('config')
-    return {first: entry[first], second: _expand(entry[second])}
+    return {label: entry[label], path: _expand(entry[path])}
 
 
 # --- git repos ---------------------------------------------------------------
@@ -331,39 +342,55 @@ def _is_submodule(git_file):
 
 
 def scan_repo(runner, folder, host, common):
-    """One repo. Returns (items, skipped). A skipped repo counts and yields nothing."""
-    shallow, why = runner.run('git', ['-C', folder, 'rev-parse', '--is-shallow-repository'])
-    bare, _ = runner.run('git', ['-C', folder, 'rev-parse', '--is-bare-repository'])
-    if why == 'timeout' or shallow is None or bare is None:
+    """A timeout anywhere in the checkout invalidates the entire observation."""
+    try:
+        return _scan_repo(runner, folder, host, common)
+    except TimeoutError:
+        return [], False, 'timeout'
+
+
+def _repo_git(runner, args):
+    out, why = runner.run('git', args)
+    if why == 'timeout':
+        raise TimeoutError
+    return out, why
+
+
+def _scan_repo(runner, folder, host, common):
+    shallow, why = _repo_git(runner, ['-C', folder, 'rev-parse', '--is-shallow-repository'])
+    bare, _ = _repo_git(runner, ['-C', folder, 'rev-parse', '--is-bare-repository'])
+    if shallow is None or bare is None:
         return [], False, why or 'git'
     if shallow.strip() == 'true' or bare.strip() == 'true':
         return [], True, None
-    refs, why = runner.run('git', ['-C', folder, 'for-each-ref', '--format=' + REF_FORMAT,
+    refs, why = _repo_git(runner, ['-C', folder, 'for-each-ref', '--format=' + REF_FORMAT,
                                    'refs/heads', 'refs/remotes'])
     if refs is None:
         return [], False, why
     lines = refs.splitlines()
+    tips = {parts[0]: parts[5] for line in lines if len(parts := line.split('\0')) == 8}
     tracking = any(line.startswith('refs/remotes/') for line in lines)
     branches = [line for line in lines if line.startswith('refs/heads/')]
     if not branches:
-        head, _ = runner.run('git', ['-C', folder, 'rev-parse', '--verify', 'HEAD'])
+        head, _ = _repo_git(runner, ['-C', folder, 'rev-parse', '--verify', 'HEAD'])
         if head is None:
             return [], True, None  # unborn
-    remotes_out, why = runner.run('git', ['-C', folder, 'remote', '-v'])
+    remotes_out, why = _repo_git(runner, ['-C', folder, 'remote', '-v'])
     if why:
         return [], False, why
     remotes = _remotes(remotes_out or '')
-    worktrees, why = runner.run('git', ['-C', folder, 'worktree', 'list', '--porcelain', '-z'])
+    worktrees, why = _repo_git(runner, ['-C', folder, 'worktree', 'list', '--porcelain', '-z'])
     if why:
         return [], False, why
     heads = _worktree_heads(worktrees or '')
     items = []
     for row in _ref_rows(branches):
-        item = _branch_item(runner, folder, row, remotes, common, host, tracking)
+        item = _branch_item(runner, folder, row, remotes, common, host, tracking, tips)
         if item:
             items.append(item)
+    known_tips = set(tips.values())
     for sha in heads:
-        if sha and not _contained(runner, folder, sha):
+        if sha and sha not in known_tips and not _contained(runner, folder, sha):
             items.append(_detached_item(runner, folder, sha, remotes, common, host))
     if not tracking and not any(item['kind'] == 'branch' for item in items):
         newest = _newest(runner, folder)
@@ -408,7 +435,7 @@ def _worktree_heads(text):
     return heads
 
 
-def _branch_item(runner, folder, row, remotes, common, host, tracking):
+def _branch_item(runner, folder, row, remotes, common, host, tracking, tips):
     # `git branch -vv` prints the upstream in brackets and the push ref only when
     # it differs, so an equal push ref is the same destination with the same track.
     destination = row['push'] or row['upstream']
@@ -416,17 +443,20 @@ def _branch_item(runner, folder, row, remotes, common, host, tracking):
     track = row['track'] if same_ref or not row['push'] else row['push_track']
     ahead, behind, gone = _track(track)
     if destination and not track:
-        # This git prints an empty %(push:track); count the commits directly.
+        # Some git versions leave push:track empty even for a distinct push
+        # destination. The refs we already read settle the up-to-date case.
+        if not row['push'] or same_ref or tips.get(destination) == row['sha']:
+            return None
         ahead, behind, gone = _count_ahead(runner, folder, row['sha'], destination)
     state = None
     if not destination:
         if not tracking:
             return None
-        count, why = runner.run('git', ['-C', folder, 'rev-list', '--count', row['sha'], '--not', '--remotes', '--'])
+        count, why = _repo_git(runner, ['-C', folder, 'rev-list', '--count', row['sha'], '--not', '--remotes', '--'])
         if why or not count or not count.strip().isdigit() or int(count.strip()) == 0:
             return None
         state = 'no-upstream'
-    elif gone or (row['push'] and not _ref_exists(runner, folder, row['push'])):
+    elif gone:
         state = 'gone'
     elif ahead and behind:
         state = 'diverged'
@@ -445,7 +475,8 @@ def _branch_item(runner, folder, row, remotes, common, host, tracking):
 
 
 def _remote_name(ref):
-    """The remote a destination ref belongs to: `origin/main`."""
+    """Extract the remote from refs/remotes/origin/main."""
+    ref = ref.removeprefix('refs/remotes/')
     if not ref or '/' not in ref:
         return None
     return ref.split('/', 1)[0]
@@ -454,7 +485,7 @@ def _remote_name(ref):
 def _count_ahead(runner, folder, sha, destination):
     if not _ref_exists(runner, folder, destination):
         return 0, 0, True
-    out, why = runner.run('git', ['-C', folder, 'rev-list', '--left-right', '--count', sha + '...' + destination])
+    out, why = _repo_git(runner, ['-C', folder, 'rev-list', '--left-right', '--count', sha + '...' + destination])
     if why or not out:
         return 0, 0, False
     parts = out.split()
@@ -475,12 +506,12 @@ def _track(text):
 
 
 def _ref_exists(runner, folder, ref):
-    out, why = runner.run('git', ['-C', folder, 'rev-parse', '--verify', '--quiet', ref])
+    out, why = _repo_git(runner, ['-C', folder, 'rev-parse', '--verify', '--quiet', ref])
     return why is None and bool(out and out.strip())
 
 
 def _contained(runner, folder, sha):
-    out, why = runner.run('git', ['-C', folder, 'branch', '-a', '--contains', sha])
+    out, why = _repo_git(runner, ['-C', folder, 'branch', '-a', '--contains', sha])
     if why or not out:
         return False
     names = []
@@ -493,7 +524,7 @@ def _contained(runner, folder, sha):
 
 
 def _detached_item(runner, folder, sha, remotes, common, host):
-    when, _why = runner.run('git', ['-C', folder, 'log', '-1', '--format=%ct', sha])
+    when, _why = _repo_git(runner, ['-C', folder, 'log', '-1', '--format=%ct', sha])
     since = int(when.strip()) if when and when.strip().isdigit() else None
     return {'kind': 'branch', 'group': 'look', 'repo': _display_repo(_canonical_of(remotes), folder),
             'branch': 'HEAD', 'state': 'detached', 'sha': sha, 'ahead': 0, 'behind': 0,
@@ -506,7 +537,7 @@ def _canonical_of(remotes):
 
 
 def _newest(runner, folder):
-    out, _ = runner.run('git', ['-C', folder, 'log', '-1', '--format=%ct'])
+    out, _ = _repo_git(runner, ['-C', folder, 'log', '-1', '--format=%ct'])
     return int(out.strip()) if out and out.strip().isdigit() else 0
 
 
@@ -548,10 +579,10 @@ def scan_repos(runner, folders, host, cursor, deadline, common_dirs=None):
             reason = 'deadline'
             break
         found, was_skipped, why = scan_repo(runner, folder, host, commons[folder])
-        scanned.append(folder)
         if why == 'timeout':
             reason = 'deadline'
             break
+        scanned.append(folder)
         if why:
             reason = 'git'
             continue
@@ -599,7 +630,7 @@ def scan_github(runner, now):
         if len(rows) >= 200:
             truncated = True
         for row in rows[:200]:
-            item = _pr(row, reason, now, runner)
+            item = _pr(row, reason)
             if not item:
                 continue
             previous = found.get(item['key'])
@@ -608,10 +639,16 @@ def scan_github(runner, now):
                     previous['reasons'].append(reason)
             else:
                 found[item['key']] = item
+    for item in found.values():
+        updated = item.pop('_updated')
+        if updated is not None and now - updated <= 30 * 86400:
+            item['checks'] = _checks(runner, item['owner'], item['repo'], item['number'])
+        if item['draft'] or item['checks'] in ('fail', 'cancel'):
+            item['group'] = 'blocked'
     return list(found.values()), {'state': 'ok', 'reason': None, 'truncated': truncated}
 
 
-def _pr(row, reason, now, runner):
+def _pr(row, reason):
     try:
         owner, repo = row['repository']['nameWithOwner'].split('/', 1)
         number = row['number']
@@ -623,16 +660,12 @@ def _pr(row, reason, now, runner):
         return None
     created = _iso(row.get('createdAt'))
     updated = _iso(row.get('updatedAt'))
-    checks = 'unread'
-    if updated is not None and now - updated <= 30 * 86400:
-        checks = _checks(runner, owner, repo, number)
     draft = bool(row.get('isDraft'))
-    group = 'blocked' if draft or checks in ('fail', 'cancel') else 'ready'
-    return {'kind': 'pr', 'key': _key('pr', owner.lower(), repo.lower(), str(number)), 'group': group,
+    return {'kind': 'pr', 'key': _key('pr', owner.lower(), repo.lower(), str(number)), 'group': 'ready',
             'repo': _clip(repo, 80, 320), 'owner': _clip(owner, 80, 320), 'number': number,
             'url': 'https://github.com/' + owner + '/' + repo + '/pull/' + str(number),
             'title': _clip(row.get('title') or '', 120, 480), 'since': created or 0, 'draft': draft,
-            'checks': checks, 'reasons': [reason]}
+            'checks': 'unread', '_updated': updated, 'reasons': [reason]}
 
 
 def _iso(text):
@@ -675,9 +708,11 @@ def scan_deploy(runner, entry):
         return [], 'git'
     if behind <= 0:
         return [], None
-    oldest, _ = runner.run('git', ['-C', folder, 'log', '--reverse', '--format=%ct', 'HEAD..@{u}'])
+    oldest, why = runner.run('git', ['-C', folder, 'log', '--reverse', '--format=%ct', 'HEAD..@{u}'])
     first = next((line.strip() for line in (oldest or '').splitlines() if line.strip().isdigit()), None)
-    since = int(first) if first else 0
+    if why or first is None:
+        return [], 'git'
+    since = int(first)
     return [{'kind': 'deploy', 'key': _key('deploy', entry['name'], folder), 'group': 'ready',
              'repo': _clip(entry['name'], 80, 320), 'behind': behind, 'since': since,
              'location': _home_relative(folder)}], None
@@ -687,7 +722,7 @@ def scan_flagged(entry):
     path = entry['file']
     try:
         text = Path(path).read_text(encoding='utf-8')
-    except OSError:
+    except (OSError, UnicodeError):
         return [], 'file'
     lines = text.splitlines()
     heading = '## ' + entry['heading']
@@ -748,15 +783,29 @@ def _ledger_items(document):
         return [], {'state': 'failed', 'reason': 'invalid'}
     items, errors, bad_claims = [], [], 0
     counts = {group: 0 for group in core.BOARD_LEDGER_GROUPS}
-    raw_counts = document.get('counts') if isinstance(document.get('counts'), dict) else {}
+    invalid = [], {'state': 'failed', 'reason': 'invalid'}
+    raw_counts = document.get('counts', {})
+    stale_later = document.get('stale_later', 0)
+    if not isinstance(raw_counts, dict):
+        return invalid
+    if any(type(n) is not int or not 0 <= n <= 10**7 for n in (*raw_counts.values(), stale_later)):
+        return invalid
     for bucket, group in LEDGER_GROUPS.items():
-        if bucket in raw_counts and isinstance(raw_counts[bucket], int):
+        if bucket in raw_counts:
             counts[group] = raw_counts[bucket]
     for bucket, rows in document['buckets'].items():
         group = LEDGER_GROUPS.get(bucket)
         if not isinstance(rows, list):
-            continue
+            return invalid
         for rank, row in enumerate(rows):
+            if isinstance(row, dict):
+                tags = row.get('tags', [])
+                if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                    return invalid
+                if any(type(row.get(key, False)) is not bool for key in ('stale', 'overdue')):
+                    return invalid
+                if any(key in row and not isinstance(row[key], str) for key in ('text', 'title', 'ts')):
+                    return invalid
             own = row.get('bucket') if isinstance(row, dict) else None
             row_group = group if own is None or own == bucket else None
             item, claim_bad = _ledger_row(row, row_group, rank)
@@ -767,7 +816,7 @@ def _ledger_items(document):
             else:
                 items.append(item)
     source = {'state': 'ok', 'reason': None, 'counts': counts,
-              'stale_later': int(document.get('stale_later') or 0), 'bad_claims': bad_claims}
+              'stale_later': stale_later, 'bad_claims': bad_claims}
     return items + errors, source
 
 
@@ -777,14 +826,21 @@ def _ledger_row(row, group, rank):
     item_id = row.get('id')
     if not isinstance(item_id, str) or not core.ULID_RE.fullmatch(item_id):
         return None, False
-    lkind = row.get('kind') if row.get('kind') in ('ask', 'commitment') else row.get('lkind')
+    lkind = row.get('kind')
     if lkind not in ('ask', 'commitment'):
-        lkind = 'ask'
+        return None, False
+    due = row.get('due')
+    if due is not None:
+        if not isinstance(due, str) or not core.DUE_RE.fullmatch(due):
+            return None, False
+        try:
+            core.datetime.strptime(due, '%Y-%m-%d')
+        except ValueError:
+            return None, False
     since = _iso(row.get('ts')) or _iso(row.get('since')) or 0
     private = 'private' in (row.get('tags') or [])
     claim, claim_bad = _claim(row.get('claim'))
     project = _project_of(row)
-    due = row.get('due') if isinstance(row.get('due'), str) and core.DUE_RE.fullmatch(row['due']) else None
     item = {'kind': 'ledger', 'key': hashlib.sha256(('ledger:' + item_id).encode()).hexdigest()[:16],
             'rank': rank, 'group': group, 'id': item_id, 'lkind': lkind, 'since': int(since),
             'overdue': bool(row.get('overdue')), 'stale': bool(row.get('stale')),
@@ -891,17 +947,24 @@ def _project_ok(value):
 
 def _payload(config, items, source_map, now):
     sources = {}
-    for name in ('github', 'repos', 'deploys', 'flagged', 'ledger'):
+    for name in core.BOARD_SOURCE_FIELDS:
         source = dict(source_map.get(name) or {'state': 'off', 'reason': None})
         source.setdefault('state', 'off')
         source.setdefault('last_ok', now if source['state'] == 'ok' else None)
         source.setdefault('reason', None)
         if name == 'github':
             source.setdefault('truncated', False)
+        if name == 'repos':
+            for field in ('scanned', 'total', 'skipped'):
+                source.setdefault(field, 0)
+        if name == 'ledger':
+            source.setdefault('counts', dict.fromkeys(core.BOARD_LEDGER_GROUPS, 0))
+            source.setdefault('stale_later', 0)
+            source.setdefault('bad_claims', 0)
         sources[name] = source
     return {'version': 1, 'host': config['host'], 'scanned_at': int(now), 'interval_s': config['interval_s'],
             'stale_days': config['stale_days'], 'old_days': config['old_days'], 'sources': sources,
-            'items': items, 'not_shown': {group: 0 for group in core.BOARD_GROUPS}}
+            'items': items, 'not_shown': {group: 0 for group in (*core.BOARD_GROUPS, 'errors')}}
 
 
 def _trim(payload, budget):
@@ -910,6 +973,10 @@ def _trim(payload, budget):
     Stale ledger rows in `later` lose their text before any other row does, and
     are the first rows dropped after that (W18).
     """
+    errors = [row for row in payload['items'] if row['kind'] == 'error']
+    if errors:
+        payload['not_shown']['errors'] = max(0, len(errors) - 50)
+        payload['items'] = [row for row in payload['items'] if row['kind'] != 'error'] + errors[:50]
     size = len(dumps(payload).encode())
     if size <= budget:
         return payload
@@ -943,6 +1010,11 @@ def _trim(payload, budget):
             size -= len(dumps(row).encode()) + int(len(dropped) < len(payload['items']))
             size += len(str(count + 1)) - len(str(count))
     payload['items'] = [row for row in payload['items'] if id(row) not in dropped]
+    # With a smaller custom budget the errors alone may still be too large.
+    while size > budget and payload['items'] and payload['items'][-1]['kind'] == 'error':
+        payload['items'].pop()
+        payload['not_shown']['errors'] += 1
+        size = len(dumps(payload).encode())
     return payload
 
 
@@ -953,8 +1025,11 @@ def _freshness(item):
 
 # --- one run -----------------------------------------------------------------
 
-def scan(config, state_dir, now, env):
+def scan(config, state_dir, now, env, *, persist=True):
     """Everything between the lock and the send. `now` is the synthetic clock tests pass."""
+    live = now is None
+    if live:
+        now = time.time()
     started = time.monotonic()
     deadline = started + config['deadline_s']
     programs = find_programs(env)
@@ -1031,9 +1106,10 @@ def scan(config, state_dir, now, env):
         items = [row for row in items if _source_of(row) != 'repos'] + kept + repo_items
     sources['repos'] = {k: v for k, v in repo_source.items() if k not in ('cursor', 'covered')}
     items = [row for row in items if sources.get(_source_of(row), {}).get('state') != 'off']
-    payload = assemble(config, _merge([dict(row) for row in items]), sources, now)
-    _save_state(state_dir, {'cursor': repo_source.get('cursor', ''), 'covered': _covered(state, repo_source),
-                            'sources': sources, 'items': [row for row in items if row['kind'] != 'error']})
+    payload = assemble(config, _merge([dict(row) for row in items]), sources, time.time() if live else now)
+    if persist:
+        _save_state(state_dir, {'cursor': repo_source.get('cursor', ''), 'covered': _covered(state, repo_source),
+                                'sources': sources, 'items': [row for row in items if row['kind'] != 'error']})
     return payload
 
 
@@ -1062,6 +1138,9 @@ def _merge(items):
                 current['counts_differ'] = True
                 current['ahead'] = max(current.get('ahead') or 0, item.get('ahead') or 0)
                 current['behind'] = max(current.get('behind') or 0, item.get('behind') or 0)
+                if current['ahead']:
+                    current['state'] = 'diverged' if current['behind'] else 'ahead'
+                    current['group'] = 'look' if current['behind'] else 'ready'
     return [merged[key] for key in order]
 
 
@@ -1088,29 +1167,24 @@ def _load_state(state_dir):
 def _save_state(state_dir, state):
     Path(state_dir).mkdir(parents=True, exist_ok=True)
     target = Path(state_dir) / 'state.json'
-    temporary = target.with_suffix('.json.tmp')
-    temporary.write_text(json.dumps(state))
-    os.replace(temporary, target)
+    with tempfile.NamedTemporaryFile(mode='w', dir=state_dir, delete=False) as temporary:
+        json.dump(state, temporary)
+    os.replace(temporary.name, target)
 
 
 def _failed_payload(config, reason, now):
-    sources = {}
-    for name in ('github', 'repos', 'deploys', 'flagged', 'ledger'):
-        sources[name] = {'state': 'failed', 'last_ok': None, 'reason': reason}
-    sources['repos'].update(scanned=0, total=0, skipped=0)
-    sources['github']['truncated'] = False
-    return {'version': 1, 'host': config.get('host', 'unknown'), 'scanned_at': int(now),
-            'interval_s': config.get('interval_s', 300), 'stale_days': config.get('stale_days', 14),
-            'old_days': config.get('old_days', 120), 'sources': sources,
-            'items': [_error('config', 'config')], 'not_shown': {group: 0 for group in core.BOARD_GROUPS}}
+    sources = {name: {'state': 'failed', 'last_ok': None, 'reason': reason}
+               for name in core.BOARD_SOURCE_FIELDS}
+    return assemble(config, [_error('config', 'config')], sources, now)
 
 
 def send(config, payload):
-    token = collector.read_token(config['token_file'])
-    body = dumps(payload).encode()
-    request = collector.Request(config['server'] + '/api/waiting/ingest', data=body,
-                                headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
     try:
+        server = collector.validate_url(config['server'])
+        token = collector.read_token(config['token_file'])
+        body = dumps(payload).encode()
+        request = collector.Request(server + '/api/waiting/ingest', data=body,
+                                    headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
         with collector.urlopen(request, timeout=10) as response:
             response.read(4096)
         return 0
@@ -1124,45 +1198,51 @@ def main(argv=None, now=None, env=None):
     parser.add_argument('--state-dir', type=Path, default=Path.home() / '.local/state/usage-dashboard')
     parser.add_argument('--dry-run', action='store_true', help='scan and print the payload; send nothing')
     args = parser.parse_args(argv)
-    now = time.time() if now is None else now
     env = dict(os.environ if env is None else env)
     # A test's PATH points at its fakes first; python3 still has to be findable.
     if env.get('PATH') and not env['PATH'].startswith(os.environ.get('PATH', 'x')):
         env['PATH'] = env['PATH'] + os.pathsep + os.environ.get('PATH', '')
+    raw = None
     try:
-        config = load_config(args.config)
+        raw = _read_config(args.config)
+        config = _parse_config(raw)
     except ValueError:
-        payload = _failed_payload({}, 'config', now)
+        # Recover only the delivery fields. Never run sources from a bad config.
+        try:
+            if not isinstance(raw, dict):
+                raise ValueError
+            delivery = {k: raw[k] for k in ('server', 'token_file') if k in raw}
+            host = raw.get('host')
+            delivery['host'] = host if isinstance(host, str) and core.HOST_RE.fullmatch(host) else 'unknown'
+            config = _parse_config(delivery)
+        except ValueError:
+            config = None
+        payload = _failed_payload(config or {'host': 'unknown', 'interval_s': 300,
+                                             'stale_days': 14, 'old_days': 120}, 'config', now)
         if args.dry_run:
-            _remember(args.state_dir, payload)
             print(dumps(payload))
             return 1
-        return 1
-    args.state_dir.mkdir(parents=True, exist_ok=True)
-    lock_file = (args.state_dir / 'waiting.lock').open('a')
-    try:
-        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return 0
-    try:
-        payload = scan(config, args.state_dir, now, env)
+        return send(config, payload) if config else 1
+
+    lock_path = args.state_dir / 'waiting.lock'
+    with ExitStack() as stack:
+        # Lock the config too so concurrent first runs share a lock even
+        # before the first persistent scan has created the state directory.
+        config_file = stack.enter_context(args.config.open('r'))
+        try:
+            fcntl.flock(config_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not args.dry_run:
+                args.state_dir.mkdir(parents=True, exist_ok=True)
+            if not args.dry_run or lock_path.exists():
+                lock_file = stack.enter_context(lock_path.open('r' if args.dry_run else 'a'))
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        payload = scan(config, args.state_dir, now, env, persist=not args.dry_run)
         if args.dry_run:
-            _remember(args.state_dir, payload)
             print(dumps(payload))
             return 1 if _bad(payload) else 0
-        try:
-            collector.validate_url(config['server'])
-        except ValueError:
-            return 0
         return send(config, payload)
-    finally:
-        fcntl.flock(lock_file, fcntl.LOCK_UN)
-        lock_file.close()
-
-
-def _remember(state_dir, payload):
-    Path(state_dir).mkdir(parents=True, exist_ok=True)
-    (Path(state_dir) / 'last-dry-run.json').write_text(json.dumps(payload))
 
 
 def _bad(payload):

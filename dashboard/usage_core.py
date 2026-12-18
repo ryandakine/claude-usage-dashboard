@@ -156,6 +156,14 @@ BOARD_CHECKS = ('pass', 'fail', 'pending', 'cancel', 'skipping', 'none', 'unread
 BOARD_BRANCH_STATES = ('ahead', 'diverged', 'gone', 'no-upstream', 'detached')
 BOARD_ERROR_REASONS = ('config', 'timeout', 'gh', 'git', 'file', 'heading', 'invalid')
 BOARD_LEDGER_REASONS = ('missing', 'exit', 'timeout', 'invalid', 'too-big', 'deadline')
+BOARD_SOURCE_FIELDS = {
+    'github': {'truncated'}, 'repos': {'scanned', 'total', 'skipped'},
+    'deploys': set(), 'flagged': set(), 'ledger': {'counts', 'stale_later', 'bad_claims'},
+}
+BOARD_SOURCE_REASONS = {
+    'github': ('gh', 'timeout'), 'repos': ('git', 'timeout'), 'deploys': ('git', 'timeout'),
+    'flagged': ('file', 'heading'), 'ledger': BOARD_LEDGER_REASONS,
+}
 SINCE_FLOOR = 1104537600  # 2005-01-01 UTC; item dates are historical, not observations
 ULID_RE = re.compile(r'^[0-9A-HJKMNP-TV-Z]{26}$')
 BOARD_KEY_RE = re.compile(r'^[0-9a-f]{16}$')
@@ -313,6 +321,7 @@ def validate_board_item(item, now, send_text=True):
         if 'due' in item and item['due'] is not None:
             if not isinstance(item['due'], str) or not DUE_RE.fullmatch(item['due']):
                 raise ValueError('invalid due')
+            datetime.strptime(item['due'], '%Y-%m-%d')
         if 'claim' in item and item['claim'] is not None:
             try:
                 _board_claim(item['claim'], now)
@@ -333,18 +342,30 @@ def validate_board(payload, now):
     _board_epoch(payload['scanned_at'], now - 9 * 86400, now + 300)
     if type(payload['interval_s']) is not int or not 120 <= payload['interval_s'] <= 3600:
         raise ValueError('invalid interval')
-    if type(payload['stale_days']) is not int or type(payload['old_days']) is not int:
+    if (type(payload['stale_days']) is not int or type(payload['old_days']) is not int
+            or not 1 <= payload['stale_days'] <= 365 or not payload['stale_days'] < payload['old_days'] <= 3650):
         raise ValueError('invalid thresholds')
     sources = payload['sources']
-    if not isinstance(sources, dict) or set(sources) != {'github', 'repos', 'deploys', 'flagged', 'ledger'}:
+    if not isinstance(sources, dict) or set(sources) != set(BOARD_SOURCE_FIELDS):
         raise ValueError('invalid sources')
     for name, source in sources.items():
-        if not isinstance(source, dict) or source.get('state') not in BOARD_SOURCE_STATES:
+        fields = {'state', 'last_ok', 'reason'} | BOARD_SOURCE_FIELDS[name]
+        if not isinstance(source, dict) or set(source) != fields:
+            raise ValueError('invalid source fields')
+        if source['reason'] not in (None, 'config', 'deadline', *BOARD_SOURCE_REASONS[name]):
+            raise ValueError('invalid source reason')
+        if source['state'] not in BOARD_SOURCE_STATES:
             raise ValueError('invalid source')
         if source['last_ok'] is not None:
             _board_epoch(source['last_ok'], SINCE_FLOOR, now + 300)
         if name == 'github' and type(source.get('truncated')) is not bool:
             raise ValueError('invalid github source')
+        if name == 'ledger':
+            counts = source['counts']
+            if not isinstance(counts, dict) or set(counts) != set(BOARD_LEDGER_GROUPS):
+                raise ValueError('invalid ledger counts')
+            for count in (*counts.values(), source['stale_later'], source['bad_claims']):
+                _board_count(count)
         if name == 'repos':
             for key in ('scanned', 'total', 'skipped'):
                 _board_count(source.get(key), 10**6)
@@ -353,7 +374,7 @@ def validate_board(payload, now):
     for item in payload['items']:
         validate_board_item(item, now)
     shown = payload['not_shown']
-    if not isinstance(shown, dict) or set(shown) != set(BOARD_GROUPS):
+    if not isinstance(shown, dict) or set(shown) != set(BOARD_GROUPS) | {'errors'}:
         raise ValueError('invalid not_shown')
     for value in shown.values():
         _board_count(value, 10**7)
