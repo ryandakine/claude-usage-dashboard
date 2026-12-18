@@ -882,6 +882,10 @@ def _claim(claim):
     host = claim.get('host')
     session = claim.get('session')
     since = _iso(claim.get('since'))
+    # Host names are case-insensitive; the ledger writes them as the system
+    # reports them, capitals included.
+    if isinstance(host, str):
+        host = host.lower()
     if not isinstance(host, str) or not core.HOST_RE.fullmatch(host):
         return None, True
     if not isinstance(session, str) or not core.SESSION_RE.fullmatch(session):

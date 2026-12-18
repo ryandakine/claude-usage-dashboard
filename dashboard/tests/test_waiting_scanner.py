@@ -1134,3 +1134,18 @@ def test_private_atomic_state(tmp_path, monkeypatch):
     monkeypatch.setattr(os, 'replace', check)
     w._save_state(tmp_path, {'items': []})
     assert seen == [target] and stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+# Real machine names carry capitals (the ledger writes the hostname as the
+# system reports it). Host names are case-insensitive, so a claim from such a
+# machine must still show who is working on what, not be dropped as bad.
+def test_33_a_claim_from_a_capitalised_hostname_is_kept(tmp_path):
+    claim = {'host': 'Desktop-EXAMPLE-1', 'session': 'abcd1234', 'since': '2025-12-01T00:00:00Z', 'note': 'n'}
+    document = {'counts': {'working': 1, 'needs-you': 0, 'unsorted': 0, 'ideas': 0, 'later': 0, 'done-ish': 0},
+                'stale_later': 0, 'buckets': {'working': [
+                    ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB2', 'working', 'claimed task', claim=claim)]}}
+    cfg, env = ledger_config(tmp_path, document)
+    _code, payload = run(tmp_path, cfg, env=env)
+    row, = items(payload, 'ledger')
+    assert row['claim'] is not None and row['claim']['host'] == 'desktop-example-1'
+    assert payload['sources']['ledger']['bad_claims'] == 0
