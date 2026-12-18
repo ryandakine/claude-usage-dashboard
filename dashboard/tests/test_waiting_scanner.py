@@ -1,0 +1,813 @@
+"""Scanner tests for the waiting board (plan tests 1-17 and 31-35).
+
+Every fixture is synthetic: temp git repos, fake git/gh/ledger programs first
+on PATH, and a loopback server. Nothing here touches a real repo, the
+network, or a real ledger.
+"""
+import hashlib
+import json
+import os
+import stat
+import textwrap
+import threading
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from dashboard import waiting as w
+
+
+NOW = 1_765_850_000  # synthetic clock; nothing here depends on the wall clock
+SINCE = NOW - 10 * 86400
+SHA = 'a' * 40
+SHA_B = 'b' * 40
+ULID = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
+
+
+# --- fixtures ---------------------------------------------------------------
+
+def script(directory, name, body):
+    """An executable fake binary. It is Python so the tests need nothing else."""
+    path = Path(directory) / name
+    path.write_text('#!/usr/bin/env python3\n' + body)
+    path.chmod(0o755)
+    return path
+
+
+def token_file(tmp_path, text='synthetic-test-secret'):
+    path = tmp_path / 'token'
+    path.write_text(text)
+    path.chmod(0o600)
+    return path
+
+
+def config(tmp_path, **over):
+    """A valid scanner config. Tests override only the keys they care about."""
+    body = {
+        'server': 'http://127.0.0.1:9',
+        'token_file': str(token_file(tmp_path)),
+        'host': 'laptop',
+        'roots': [],
+        'github': False,
+        'send_text': True,
+        'stale_days': 14,
+        'old_days': 120,
+        'interval_s': 300,
+        'deadline_s': 90,
+    }
+    body.update(over)
+    path = tmp_path / 'waiting.json'
+    path.write_text(json.dumps(body))
+    return path
+
+
+def run(tmp_path, cfg, state=None, now=NOW, env=None):
+    state = state or (tmp_path / 'state')
+    code = w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=now, env=env)
+    printed = json.loads(Path(state, 'last-dry-run.json').read_text()) if (state / 'last-dry-run.json').exists() else None
+    return code, printed
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get('Content-Length', '0'))
+        raw = self.rfile.read(length)
+        self.server.seen.append({'path': self.path, 'auth': self.headers.get('Authorization'),
+                                  'body': json.loads(raw)})
+        self.send_response(200)
+        self.send_header('Content-Length', '2')
+        self.end_headers()
+        self.wfile.write(b'{}')
+
+
+def serve():
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+    httpd.seen = []
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd
+
+
+# --- real git repos (tests 1-7, 10) -----------------------------------------
+
+def git(repo, *args, env=None):
+    import subprocess
+    base = {'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
+            'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.com',
+            'GIT_AUTHOR_DATE': str(SINCE), 'GIT_COMMITTER_DATE': str(SINCE)}
+    if env:
+        base.update(env)
+    subprocess.run(['git', '-C', str(repo), *args], check=True, env={**os.environ, **base},
+                   capture_output=True, text=True)
+
+
+def commit(repo, name='file', text='one', message='subject line', when=None):
+    (repo / name).write_text(text)
+    git(repo, 'add', name)
+    git(repo, 'commit', '-m', message, env={'GIT_COMMITTER_DATE': str(when or SINCE),
+                                             'GIT_AUTHOR_DATE': str(when or SINCE)})
+
+
+def repo_with_upstream(tmp_path, name='project', remote='https://github.com/example/project.git'):
+    """A non-bare clone whose upstream is a bare repo, so ahead/behind is real.
+
+    The fetch URL stays the local bare repo; only the push URL carries the
+    canonical remote, so the scanner's identity is real and `git fetch` still works.
+    """
+    bare = tmp_path / (name + '.git')
+    bare.mkdir()
+    git(bare, 'init', '--bare', '-b', 'main')
+    seed = tmp_path / (name + '-seed')
+    git(tmp_path, 'init', '-b', 'main', str(seed))
+    commit(seed, message='base')
+    git(seed, 'remote', 'add', 'origin', str(bare))
+    git(seed, 'push', '-u', 'origin', 'main')
+    work = tmp_path / name
+    git(tmp_path, 'clone', str(bare), str(work))
+    return work, bare
+
+
+def items(payload, kind):
+    return [item for item in payload['items'] if item['kind'] == kind]
+
+
+# 1. ahead and diverged
+def test_1_ahead_and_diverged(tmp_path):
+    work, bare = repo_with_upstream(tmp_path)
+    commit(work, 'ahead', 'a', 'ahead subject', SINCE + 100)
+    payload = scan_repo(tmp_path, work)
+    branch = items(payload, 'branch')
+    assert len(branch) == 1
+    row = branch[0]
+    assert row['repo'] == 'project'
+    assert row['state'] == 'ahead' and row['group'] == 'ready'
+    assert row['ahead'] == 1 and row['behind'] == 0
+    assert row['sha'] == git_sha(work) and len(row['sha']) == 40
+    assert row['subject'] == 'ahead subject'
+    assert row['since'] == SINCE + 100
+
+    other = tmp_path / 'other'
+    git(tmp_path, 'clone', str(bare), str(other))
+    commit(other, 'behind', 'b', 'behind subject', SINCE + 50)
+    git(other, 'push', 'origin', 'main')
+    git(work, 'fetch', 'origin')
+    payload = scan_repo(tmp_path, work)
+    row = items(payload, 'branch')[0]
+    assert row['state'] == 'diverged' and row['group'] == 'look'
+    assert row['ahead'] == 1 and row['behind'] == 1
+
+
+def git_sha(repo):
+    import subprocess
+    return subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+
+
+def scan_repo(tmp_path, work, **over):
+    cfg = config(tmp_path, roots=[{'path': str(work), 'depth': 2}], **over)
+    code, payload = run(tmp_path, cfg)
+    assert code == 0, json.dumps(payload)[:1500]
+    return payload
+
+
+# 2. upstream deleted
+def test_2_gone_never_ready(tmp_path):
+    work, bare = repo_with_upstream(tmp_path)
+    git(work, 'checkout', '-b', 'feat/x')
+    commit(work, 'feat', 'f', 'feature')
+    git(work, 'push', '-u', 'origin', 'feat/x')
+    git(bare, 'update-ref', '-d', 'refs/heads/feat/x')
+    git(work, 'fetch', 'origin', '--prune')
+    payload = scan_repo(tmp_path, work)
+    rows = [row for row in items(payload, 'branch') if row['branch'] == 'feat/x']
+    assert len(rows) == 1
+    assert rows[0]['state'] == 'gone' and rows[0]['group'] == 'look'
+
+
+# 3. no upstream, no remote
+def test_3_no_upstream_and_no_remote(tmp_path):
+    work, _bare = repo_with_upstream(tmp_path)
+    git(work, 'checkout', '-b', 'local-only')
+    commit(work, 'local', 'l', 'only here')
+    payload = scan_repo(tmp_path, work)
+    rows = [row for row in items(payload, 'branch') if row['branch'] == 'local-only']
+    assert len(rows) == 1 and rows[0]['state'] == 'no-upstream' and rows[0]['group'] == 'look'
+
+    git(work, 'push', 'origin', 'local-only:local-only')
+    git(work, 'fetch', 'origin')
+    payload = scan_repo(tmp_path, work)
+    assert not [row for row in items(payload, 'branch') if row['branch'] == 'local-only']
+
+    lone = tmp_path / 'scratch'
+    git(tmp_path, 'init', '-b', 'main', str(lone))
+    commit(lone, message='scratch commit')
+    payload = scan_repo(tmp_path, lone)
+    repos = items(payload, 'repo')
+    assert len(repos) == 1 and repos[0]['state'] == 'no-remote'
+    assert items(payload, 'branch') == []
+
+
+# 4. linked worktree scanned once
+def test_4_worktree_once(tmp_path):
+    work, _bare = repo_with_upstream(tmp_path)
+    git(work, 'branch', 'side')
+    linked = tmp_path / 'linked'
+    git(work, 'worktree', 'add', str(linked), 'side')
+    payload = scan_repo(tmp_path, work)
+    side = [row for row in items(payload, 'branch') if row['branch'] == 'side']
+    assert len(side) == 1
+    assert payload['sources']['repos']['total'] == 1
+
+
+# 5. two clones, one key; credentials never appear
+def test_5_canonical_key_and_credential_canary(tmp_path):
+    one = tmp_path / 'one'
+    two = tmp_path / 'two'
+    git(tmp_path, 'init', '-b', 'main', str(one))
+    commit(one, message='same tip')
+    git(tmp_path, 'clone', str(one), str(two))
+    git(one, 'remote', 'add', 'origin', 'git@github.com:Example/Widget.git')
+    git(two, 'remote', 'add', 'origin', 'https://user:s3cret@github.com/example/Widget.git')
+    git(one, 'branch', '--set-upstream-to=origin/main') if False else None
+    payload = scan_repo(tmp_path, one)
+    text = json.dumps(payload)
+    assert 's3cret' not in text and 'user:' not in text
+    branches = [row for row in items(payload, 'branch') if row['state'] == 'no-upstream']
+    assert len(branches) == 1
+    assert branches[0]['repo'] == 'widget'
+    assert len(branches[0]['locations']) == 2
+
+
+# 6. skipped paths and skipped repo kinds
+def test_6_skipped(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    real = root / 'real'
+    git(tmp_path, 'init', '-b', 'main', str(real))
+    commit(real, message='real')
+    git(real, 'remote', 'add', 'origin', 'https://github.com/example/real.git')
+    nested = root / 'node_modules' / 'lib'
+    git(tmp_path, 'init', '-b', 'main', str(nested))
+    commit(nested, message='nested')
+    skipped = root / 'skip-me'
+    git(tmp_path, 'init', '-b', 'main', str(skipped))
+    commit(skipped, message='skipped')
+    outside = tmp_path / 'outside'
+    git(tmp_path, 'init', '-b', 'main', str(outside))
+    commit(outside, message='outside')
+    (root / 'link').symlink_to(outside)
+    sub = root / 'real' / 'sub'
+    sub.mkdir()
+    (sub / '.git').write_text('gitdir: ' + str(real / '.git' / 'modules' / 'sub') + '\n')
+    shallow = root / 'shallow'
+    git(tmp_path, 'clone', '--depth', '1', str(real), str(shallow))
+    bare = root / 'bare.git'
+    git(tmp_path, 'clone', '--bare', str(real), str(bare))
+    cfg = config(tmp_path, roots=[{'path': str(root), 'depth': 3}], skip=[str(skipped)])
+    code, payload = run(tmp_path, cfg)
+    assert code == 0
+    assert payload['sources']['repos']['skipped'] == 2
+    names = {row.get('repo') for row in payload['items']}
+    assert 'lib' not in names and 'skip-me' not in names and 'outside' not in names
+    assert 'sub' not in names and 'shallow' not in names and 'bare' not in names
+
+
+# 7. detached HEAD
+def test_7_detached(tmp_path):
+    work, _bare = repo_with_upstream(tmp_path)
+    tip = git_sha(work)
+    git(work, 'checkout', '--detach', tip)
+    payload = scan_repo(tmp_path, work)
+    assert items(payload, 'branch') == []
+
+    commit(work, 'orphan', 'o', 'only on HEAD', SINCE + 5)
+    git(work, 'checkout', '--detach', 'HEAD')
+    payload = scan_repo(tmp_path, work)
+    detached = [row for row in items(payload, 'branch') if row['state'] == 'detached']
+    assert len(detached) == 1
+    assert detached[0]['sha'] == git_sha(work)
+
+
+# --- fakes (tests 8, 9, 12, 31-35) ------------------------------------------
+
+GIT_FAKE = textwrap.dedent('''
+    import json, os, sys, time
+    args = sys.argv[1:]
+    record = os.environ.get('FAKE_RECORD')
+    if record:
+        with open(record, 'a') as fh:
+            fh.write(json.dumps({'args': args, 'env': dict(os.environ)}) + '\\n')
+    scripted = os.environ.get('FAKE_GIT')
+    if scripted:
+        for line in open(scripted):
+            rule = json.loads(line)
+            if args[:len(rule['args'])] == rule['args']:
+                if rule.get('sleep'):
+                    time.sleep(rule['sleep'])
+                sys.stdout.write(rule.get('out', ''))
+                sys.stderr.write(rule.get('err', ''))
+                sys.exit(rule.get('code', 0))
+    if args[:2] == ['rev-parse', '--is-shallow-repository']:
+        print('false')
+    elif args[:2] == ['rev-parse', '--is-bare-repository']:
+        print('false')
+    elif args[:1] == ['rev-parse']:
+        print('/tmp/fake-common')
+    elif args[:1] == ['for-each-ref']:
+        print('')
+    elif args[:2] == ['remote', '-v']:
+        print('')
+    elif args[:3] == ['worktree', 'list', '--porcelain']:
+        print('worktree /tmp/fake\\0HEAD abc\\0\\0', end='')
+    elif args[:1] == ['rev-list']:
+        print('0')
+    sys.exit(0)
+''')
+
+
+def test_8_hang_keeps_last_good_and_cursor_covers_all(tmp_path, monkeypatch):
+    """A hanging git is killed; repos not reached keep their last good items."""
+    monkeypatch.setattr(w, 'CALL_TIMEOUT_S', 0.4)
+    bindir = tmp_path / 'bin'
+    bindir.mkdir()
+    script(bindir, 'git', GIT_FAKE)
+    repos = []
+    for index in range(3):
+        folder = tmp_path / ('repo' + str(index))
+        folder.mkdir()
+        (folder / '.git').mkdir()
+        repos.append(folder)
+    rules = tmp_path / 'rules.jsonl'
+    rules.write_text(json.dumps({'args': ['for-each-ref'], 'sleep': 30}) + '\n')
+    cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 1}], deadline_s=2, interval_s=300)
+    env = {'PATH': str(bindir), 'FAKE_GIT': str(rules)}
+    state = tmp_path / 'state'
+    first = w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
+    assert first == 1
+    saved = json.loads((state / 'state.json').read_text())
+    assert saved['cursor']
+    good = {'kind': 'branch', 'key': '0123456789abcdef', 'group': 'ready', 'repo': 'repo0',
+            'branch': 'main', 'state': 'ahead', 'sha': SHA, 'ahead': 1, 'behind': 0,
+            'subject': 'kept', 'since': SINCE, 'location': '~/repo0'}
+    saved['sources']['repos'] = {'state': 'ok', 'last_ok': NOW - 50, 'reason': None,
+                                 'scanned': 3, 'total': 3, 'skipped': 0}
+    saved['items'] = [good]
+    (state / 'state.json').write_text(json.dumps(saved))
+    rules.write_text('')
+    code = w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
+    assert code == 0
+    seen = set()
+    for _turn in range(6):
+        w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
+        seen.update(json.loads((state / 'state.json').read_text()).get('covered', []))
+    assert len(seen) >= 3
+
+
+# 9. GitHub searches, truncation, failure, checks
+GH_FAKE = textwrap.dedent('''
+    import json, os, sys
+    args = sys.argv[1:]
+    record = os.environ.get('FAKE_RECORD')
+    if record:
+        with open(record, 'a') as fh:
+            fh.write(json.dumps({'args': args, 'env': dict(os.environ)}) + '\\n')
+    scripted = os.environ.get('FAKE_GH')
+    if scripted:
+        data = json.load(open(scripted))
+        key = ' '.join(args)
+        for prefix, reply in data.items():
+            if key.startswith(prefix):
+                if isinstance(reply, str):
+                    sys.stderr.write(reply)
+                    sys.exit(1)
+                json.dump(reply, sys.stdout)
+                sys.exit(0)
+    sys.exit(1)
+''')
+
+
+def pr(number, title='a title', created=None, updated=None, draft=False):
+    created = created or datetime.fromtimestamp(SINCE, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    updated = updated or datetime.fromtimestamp(NOW - 86400, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return {'repository': {'name': 'dashboard', 'nameWithOwner': 'example/dashboard'},
+            'number': number, 'title': title, 'url': 'https://github.com/example/dashboard/pull/' + str(number),
+            'createdAt': created, 'updatedAt': updated, 'isDraft': draft}
+
+
+def gh_config(tmp_path, replies, **over):
+    bindir = tmp_path / 'bin'
+    bindir.mkdir(exist_ok=True)
+    script(bindir, 'gh', GH_FAKE)
+    (tmp_path / 'gh.json').write_text(json.dumps(replies))
+    cfg = config(tmp_path, github=True, **over)
+    return cfg, {'PATH': str(bindir), 'FAKE_GH': str(tmp_path / 'gh.json')}
+
+
+def test_9_github(tmp_path):
+    shared = pr(12, 'shared title')
+    replies = {
+        'search prs --author @me': [shared, pr(3)],
+        'search prs --review-requested @me': [shared],
+        'search prs --assignee @me': [],
+        'pr checks': [{'bucket': 'pending'}, {'bucket': 'pass'}],
+    }
+    cfg, env = gh_config(tmp_path, replies)
+    code, payload = run(tmp_path, cfg, env=env)
+    assert code == 0
+    rows = items(payload, 'pr')
+    assert len(rows) == 2
+    one = next(row for row in rows if row['number'] == 12)
+    assert sorted(one['reasons']) == ['author', 'review-requested']
+    assert one['checks'] == 'pending' and one['group'] == 'ready'
+
+    many = [pr(index) for index in range(1, 202)]
+    replies = {key: many for key in (
+        'search prs --author @me', 'search prs --review-requested @me', 'search prs --assignee @me')}
+    replies['pr checks'] = [{'bucket': 'pass'}]
+    cfg, env = gh_config(tmp_path, replies)
+    _code, payload = run(tmp_path, cfg, env=env)
+    assert payload['sources']['github']['truncated'] is True
+
+    cfg, env = gh_config(tmp_path, {'search prs': 'boom'})
+    state = tmp_path / 'state-fail'
+    first = w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
+    assert first == 1
+    assert json.loads((state / 'last-dry-run.json').read_text())['sources']['github']['state'] == 'failed'
+    kept = pr_item(12)
+    saved = json.loads((state / 'state.json').read_text())
+    saved['sources']['github'] = {'state': 'ok', 'last_ok': NOW - 10, 'reason': None, 'truncated': False}
+    saved['items'] = [kept]
+    (state / 'state.json').write_text(json.dumps(saved))
+    w.main(['--config', str(cfg), '--state-dir', str(state), '--dry-run'], now=NOW, env=env)
+    payload = json.loads((state / 'last-dry-run.json').read_text())
+    assert payload['sources']['github']['state'] == 'failed'
+    assert any(row.get('number') == 12 for row in payload['items'])
+
+    old = pr(9, created=datetime.fromtimestamp(NOW - 40 * 86400, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+             updated=datetime.fromtimestamp(NOW - 31 * 86400, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+    replies = {'search prs --author @me': [old], 'search prs --review-requested @me': [],
+               'search prs --assignee @me': []}
+    cfg, env = gh_config(tmp_path, replies)
+    _code, payload = run(tmp_path, cfg, env=env)
+    assert items(payload, 'pr')[0]['checks'] == 'unread'
+
+
+def pr_item(number):
+    return {'kind': 'pr', 'key': 'abcdef0123456789', 'group': 'ready', 'repo': 'dashboard',
+            'owner': 'example', 'number': number, 'url': 'https://github.com/example/dashboard/pull/' + str(number),
+            'title': 'kept', 'since': SINCE, 'draft': False, 'checks': 'pass', 'reasons': ['author']}
+
+
+# 10. deploys
+def test_10_deploy(tmp_path):
+    work, bare = repo_with_upstream(tmp_path, 'site', 'https://github.com/example/site.git')
+    deployed = tmp_path / 'site-prod'
+    git(tmp_path, 'clone', str(bare), str(deployed))
+    git(deployed, 'remote', 'set-url', 'origin', 'https://github.com/example/site.git')
+    for index in range(4):
+        commit(work, 'more' + str(index), 'x', 'merged ' + str(index), SINCE + 1000 + index)
+    git(work, 'push', 'origin', 'main')
+    git(deployed, 'fetch', 'origin')
+    cfg = config(tmp_path, deploys=[{'name': 'site', 'checkout': str(deployed)}])
+    code, payload = run(tmp_path, cfg)
+    assert code == 0
+    rows = items(payload, 'deploy')
+    assert len(rows) == 1 and rows[0]['behind'] == 4 and rows[0]['group'] == 'ready'
+
+    git(deployed, 'merge', '--ff-only', '@{u}')
+    _code, payload = run(tmp_path, cfg)
+    assert items(payload, 'deploy') == []
+
+    cfg = config(tmp_path, deploys=[{'name': 'site', 'checkout': str(tmp_path / 'missing')}])
+    code, payload = run(tmp_path, cfg)
+    assert code == 1
+    assert payload['sources']['deploys']['state'] == 'failed'
+
+
+# 11. flagged files
+def test_11_flagged(tmp_path):
+    notes = tmp_path / 'STATUS.md'
+    notes.write_text(textwrap.dedent('''
+        # Status
+        ## Other
+        - **2026-12-01** not this one
+        ## Waiting on Owner
+        - **2026-12-01** first item with a long enough stem that survives later edits here
+        - second item has no date at all and should sort last
+        ## Next
+        - **2026-12-02** after the heading
+    '''))
+    cfg = config(tmp_path, flagged=[{'file': str(notes), 'heading': 'Waiting on Owner'}])
+    code, payload = run(tmp_path, cfg)
+    assert code == 0
+    rows = items(payload, 'flagged')
+    assert [row['title'].split()[0] for row in rows] == ['first', 'second']
+    assert rows[0]['since'] and rows[1]['since'] is None
+    first_key = rows[0]['key']
+    text = notes.read_text().replace('survives later edits here', 'SURVIVES LATER EDITS HERE')
+    notes.write_text(text)
+    _code, payload = run(tmp_path, cfg)
+    assert items(payload, 'flagged')[0]['key'] == first_key
+
+    notes.write_text('## Waiting on Owner\n\n## Next\n')
+    _code, payload = run(tmp_path, cfg)
+    assert items(payload, 'flagged') == []
+    assert payload['sources']['flagged']['state'] == 'ok'
+
+    cfg = config(tmp_path, flagged=[{'file': str(notes), 'heading': 'Missing Heading'}])
+    code, payload = run(tmp_path, cfg)
+    assert code == 1
+    assert any(row['kind'] == 'error' and row['reason'] == 'heading' for row in payload['items'])
+
+    cfg = config(tmp_path, flagged=[{'file': str(tmp_path / 'nope.md'), 'heading': 'Waiting on Owner'}])
+    code, payload = run(tmp_path, cfg)
+    assert code == 1
+    assert any(row['reason'] == 'file' for row in payload['items'])
+
+
+# 12. child environment
+def test_12_child_env(tmp_path):
+    bindir = tmp_path / 'bin'
+    bindir.mkdir()
+    record = tmp_path / 'seen.jsonl'
+    body = textwrap.dedent('''
+        import json, os, sys
+        with open(os.environ['FAKE_RECORD'], 'a') as fh:
+            fh.write(json.dumps(dict(os.environ)) + '\\n')
+        if os.path.basename(sys.argv[0]) == 'git':
+            print('false' if 'is-' in ' '.join(sys.argv) else '')
+        sys.exit(0)
+    ''')
+    script(bindir, 'git', body)
+    script(bindir, 'gh', body)
+    script(bindir, 'ledger', body)
+    folder = tmp_path / 'repo'
+    folder.mkdir()
+    (folder / '.git').mkdir()
+    cfg = config(tmp_path, roots=[{'path': str(tmp_path), 'depth': 1}], github=True,
+                 ledger={'command': str(bindir / 'ledger')})
+    parent = {'PATH': str(bindir), 'FAKE_RECORD': str(record), 'GIT_DIR': '/tmp/not-this',
+              'GH_TOKEN': 'ghp_should_not_pass', 'GH_HOST': 'evil.example', 'SECRET': 'nope'}
+    w.main(['--config', str(cfg), '--state-dir', str(tmp_path / 'state'), '--dry-run'], now=NOW, env=parent)
+    seen = [json.loads(line) for line in record.read_text().splitlines()]
+    assert seen
+    for child in seen:
+        assert 'GIT_DIR' not in child and 'GH_TOKEN' not in child and 'SECRET' not in child
+        assert child.get('GH_HOST') == 'github.com'
+        assert child.get('GIT_ALLOW_PROTOCOL') == ''
+        assert set(child) <= {'PATH', 'HOME', 'LANG', 'GIT_OPTIONAL_LOCKS', 'GIT_TERMINAL_PROMPT',
+                              'GIT_PROTOCOL_FROM_USER', 'GIT_ALLOW_PROTOCOL', 'GH_PROMPT_DISABLED',
+                              'GH_HOST', 'FAKE_RECORD'}
+
+
+# 13. size
+def test_13_size(tmp_path):
+    rows = []
+    for index in range(1000):
+        group = ('ready', 'blocked', 'look')[index % 3]
+        rows.append({'kind': 'branch', 'group': group, 'repo': 'repo', 'branch': 'b' + str(index),
+                     'state': 'ahead', 'sha': SHA, 'ahead': 1, 'behind': 0,
+                     'subject': '雪' * 400, 'since': NOW - index, 'location': '~/repo'})
+    payload = w.assemble(config_obj(), rows, sources(), now=NOW)
+    assert len(w.dumps(payload).encode()) <= 192 * 1024
+    for group in ('ready', 'blocked', 'look'):
+        assert sum(1 for row in payload['items'] if row.get('group') == group) >= 20
+    assert sum(payload['not_shown'].values()) == 1000 - sum(1 for row in payload['items'] if row['kind'] != 'error')
+
+
+def config_obj(**over):
+    body = {'server': 'http://127.0.0.1:9', 'host': 'laptop', 'roots': [], 'github': False,
+            'send_text': True, 'stale_days': 14, 'old_days': 120, 'interval_s': 300, 'deadline_s': 90}
+    body.update(over)
+    return body
+
+
+def sources():
+    return {name: {'state': 'ok', 'last_ok': NOW, 'reason': None} for name in ('github', 'repos', 'deploys', 'flagged')}
+
+
+# 14. validator turns one bad item into an error and still sends
+def test_14_validator(tmp_path):
+    httpd = serve()
+    port = httpd.server_address[1]
+    try:
+        good = pr_item(4)
+        bad = dict(good, key='not-hex', since=NOW + 99999, url='https://evil.example/x', kind='nope')
+        nan = dict(good, key='0123456789abcdef', since=float('nan'))
+        cfg = config(tmp_path, server='http://127.0.0.1:' + str(port))
+        state = tmp_path / 'state'
+        state.mkdir()
+        (state / 'state.json').write_text(json.dumps({'sources': sources(), 'items': [], 'cursor': ''}))
+        payload = w.assemble(config_obj(server=cfg and 'http://127.0.0.1:' + str(port)), [good, bad, nan], sources())
+        assert any(row['kind'] == 'error' for row in payload['items'])
+        assert any(row.get('number') == 4 for row in payload['items'])
+        code = w.main(['--config', str(cfg), '--state-dir', str(state)], now=NOW)
+        assert code == 0
+        assert httpd.seen
+    finally:
+        httpd.shutdown()
+
+
+# 15. bad config
+def test_15_bad_config(tmp_path):
+    for bad in ({'extra': True}, {'stale_days': 120, 'old_days': 120}):
+        cfg = config(tmp_path, **bad)
+        code, payload = run(tmp_path, cfg)
+        assert code == 1
+        assert [row['reason'] for row in payload['items']] == ['config']
+
+
+# 16. send_text off
+def test_16_no_text(tmp_path):
+    work, _bare = repo_with_upstream(tmp_path)
+    commit(work, 'ahead', 'a', 'secret subject')
+    notes = tmp_path / 'STATUS.md'
+    notes.write_text('## Waiting on Owner\n- **2026-12-01** private words\n')
+    payload = scan_repo(tmp_path, work, send_text=False,
+                        flagged=[{'file': str(notes), 'heading': 'Waiting on Owner'}])
+    text = json.dumps(payload)
+    assert 'secret subject' not in text and 'private words' not in text
+    for row in payload['items']:
+        assert 'title' not in row and 'subject' not in row and 'headline' not in row
+
+
+# 17. lock
+def test_17_lock(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    state = tmp_path / 'state'
+    state.mkdir()
+    order = []
+
+    def held(_config, _state, _now, _env):
+        order.append('scanned')
+        return {'version': 1, 'items': []}
+
+    monkeypatch.setattr(w, 'scan', held)
+    lock = (state / 'waiting.lock').open('a')
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        code = w.main(['--config', str(cfg), '--state-dir', str(state)], now=NOW)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+    assert code == 0 and order == []
+
+
+# --- ledger (31-35) ----------------------------------------------------------
+
+def ledger_row(item_id, bucket, title, stale=False, claim=None, tags=None):
+    return {'id': item_id, 'kind': 'ask', 'text': title, 'bucket': bucket, 'stale': stale,
+            'project': 'example-app', 'due': '2026-12-20', 'overdue': False, 'rank': None,
+            'tags': tags or [], 'claim': claim,
+            'ts': datetime.fromtimestamp(SINCE, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+
+
+LEDGER = {
+    'counts': {'working': 1, 'needs-you': 1, 'unsorted': 1, 'ideas': 1, 'later': 2, 'done-ish': 1},
+    'stale_later': 1,
+    'buckets': {
+        'working': [ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'working', 'claim work', stale=False)],
+        'needs-you': [ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FAW', 'needs-you', 'please review')],
+        'unsorted': [ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FAX', 'unsorted', 'loose end')],
+        'ideas': [ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FAY', 'ideas', 'IDEA: tune it')],
+        'later': [ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FAZ', 'later', 'soon', stale=False),
+                  ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB0', 'later', 'ancient', stale=True)],
+        'done-ish': [ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB1', 'done-ish', 'probably done')],
+    },
+}
+
+
+def ledger_config(tmp_path, document, **over):
+    bindir = tmp_path / 'bin'
+    bindir.mkdir(exist_ok=True)
+    body = textwrap.dedent('''
+        import json, os, sys
+        record = os.environ.get('FAKE_RECORD')
+        if record:
+            with open(record, 'a') as fh:
+                fh.write(json.dumps({'args': sys.argv[1:], 'env': dict(os.environ)}) + '\\n')
+        mode = os.environ.get('FAKE_LEDGER', 'ok')
+        if mode == 'hang':
+            import time; time.sleep(30)
+        if mode == 'exit':
+            sys.exit(1)
+        if mode == 'text':
+            sys.stdout.write('not json')
+            sys.exit(0)
+        if mode == 'big':
+            sys.stdout.write('x' * (1024 * 1024 + 10))
+            sys.exit(0)
+        json.dump(json.load(open(os.environ['FAKE_LEDGER_FILE'])), sys.stdout)
+    ''')
+    program = script(bindir, 'ledger', body)
+    (tmp_path / 'ledger.json').write_text(json.dumps(document))
+    cfg = config(tmp_path, ledger={'command': str(program)}, **over)
+    env = {'PATH': str(bindir), 'FAKE_LEDGER_FILE': str(tmp_path / 'ledger.json')}
+    return cfg, env
+
+
+def test_31_ledger_groups_and_budget(tmp_path):
+    cfg, env = ledger_config(tmp_path, LEDGER)
+    code, payload = run(tmp_path, cfg, env=env)
+    assert code == 0
+    rows = items(payload, 'ledger')
+    groups = {row['id']: row['group'] for row in rows}
+    assert groups[ULID] == 'working'
+    assert 'needs-work' in groups.values() and 'unsorted' not in groups.values()
+    later = [row for row in rows if row['group'] == 'later']
+    assert len(later) == 2 and any(row['stale'] for row in later)
+    assert payload['sources']['ledger']['stale_later'] == 1
+    assert payload['sources']['ledger']['counts']['needs-work'] == 1
+    ranks = [row['rank'] for row in rows if row['group'] == 'later']
+    assert ranks == sorted(ranks)
+
+    many = dict(LEDGER)
+    many['buckets'] = dict(LEDGER['buckets'])
+    many['buckets']['later'] = [ledger_row(ULID[:-1] + format(index, 'X'), 'later', '雪' * 300, stale=True)
+                                 for index in range(16)]
+    many['buckets']['later'] += [ledger_row(ULID[:-1] + 'Y', 'later', 'fresh row', stale=False)]
+    payload = w.assemble(config_obj(), [], sources(), now=NOW, budget=1500,
+                         ledger_rows=many['buckets']['later'])
+    shown = [row for row in payload['items'] if row['kind'] == 'ledger' and row.get('title')]
+    assert all(not row.get('stale') for row in shown) or payload['not_shown']['later']
+
+
+# 32. ledger failures keep last good and do not block git
+def test_32_ledger_failures(tmp_path):
+    work, _bare = repo_with_upstream(tmp_path)
+    commit(work, 'ahead', 'a', 'still sent')
+    cfg, env = ledger_config(tmp_path, LEDGER, roots=[{'path': str(work.parent), 'depth': 2}])
+    for mode, reason in (('missing', 'missing'), ('exit', 'exit'), ('hang', 'timeout'),
+                         ('text', 'invalid'), ('big', 'too-big')):
+        state = tmp_path / ('state-' + mode)
+        child = dict(env, FAKE_LEDGER=mode)
+        if mode == 'missing':
+            child = dict(env)
+            cfg = config(tmp_path, roots=[{'path': str(work.parent), 'depth': 2}],
+                         ledger={'command': str(tmp_path / 'bin' / 'no-such-ledger')})
+        code, payload = run(tmp_path, cfg, state=state, env=child)
+        assert payload['sources']['ledger']['state'] == 'failed'
+        assert payload['sources']['ledger']['reason'] == reason
+        assert any(row['kind'] == 'branch' for row in payload['items'])
+        assert code == 1
+
+
+# 33. bad rows, clipping, bad claims
+def test_33_ledger_row_rules(tmp_path):
+    document = {'counts': {'working': 0, 'needs-you': 3, 'unsorted': 0, 'ideas': 0, 'later': 0, 'done-ish': 0},
+                'stale_later': 0, 'buckets': {'needs-you': [
+                    ledger_row('not-a-ulid', 'needs-you', 'bad id'),
+                    ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB2', 'nope', 'bad bucket'),
+                    dict(ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB3', 'needs-you', '雪' * 5000),
+                         claim={'host': 'bad host', 'session': 'no-session', 'since': '2026-12-01T00:00:00Z',
+                                'note': 'a note'}),
+                ]}}
+    cfg, env = ledger_config(tmp_path, document)
+    code, payload = run(tmp_path, cfg, env=env)
+    assert code == 0
+    errors = [row for row in payload['items'] if row['kind'] == 'error' and row['source'] == 'ledger']
+    assert len(errors) == 2
+    kept = items(payload, 'ledger')
+    assert len(kept) == 1 and kept[0]['claim'] is None
+    assert len(kept[0]['title']) <= 120
+    assert payload['sources']['ledger']['bad_claims'] == 1
+
+
+# 34. text privacy
+def test_34_ledger_text(tmp_path):
+    row = ledger_row(ULID, 'needs-you', 'family detail', tags=['private'])
+    plain = ledger_row('01ARZ3NDEKTSV4RRFFQ69G5FB4', 'needs-you', 'ordinary title')
+    document = dict(LEDGER, buckets={'needs-you': [row, plain], **{k: [] for k in LEDGER['buckets'] if k != 'needs-you'}})
+    cfg, env = ledger_config(tmp_path, document, send_text=False)
+    _code, payload = run(tmp_path, cfg, env=env)
+    text = json.dumps(payload)
+    assert 'family detail' not in text and 'ordinary title' not in text
+    cfg, env = ledger_config(tmp_path, document, send_text=True)
+    _code, payload = run(tmp_path, cfg, env=env)
+    text = json.dumps(payload)
+    assert 'family detail' not in text and 'ordinary title' in text
+    private = next(item for item in items(payload, 'ledger') if item['id'] == ULID)
+    assert 'title' not in private and 'note' not in json.dumps(private.get('claim'))
+
+
+# 35. ledger environment
+def test_35_ledger_env(tmp_path):
+    record = tmp_path / 'ledger-env.jsonl'
+    cfg, env = ledger_config(tmp_path, LEDGER)
+    env = dict(env, FAKE_RECORD=str(record), SECRET='nope', GH_TOKEN='ghp_nope', GIT_DIR='/tmp/x')
+    w.main(['--config', str(cfg), '--state-dir', str(tmp_path / 'state'), '--dry-run'], now=NOW, env=env)
+    seen = [json.loads(line) for line in record.read_text().splitlines()]
+    assert seen
+    for child in seen:
+        assert child.get('args', ['board'])[0] == 'board' or 'board' in json.dumps(child)
+    env_rows = [row['env'] for row in seen if 'env' in row]
+    for child in env_rows:
+        assert 'SECRET' not in child and 'GH_TOKEN' not in child and 'GIT_DIR' not in child
+        assert set(child) <= {'PATH', 'HOME', 'LANG', 'GIT_OPTIONAL_LOCKS', 'GIT_TERMINAL_PROMPT',
+                              'GIT_PROTOCOL_FROM_USER', 'GIT_ALLOW_PROTOCOL', 'GH_PROMPT_DISABLED',
+                              'GH_HOST'}

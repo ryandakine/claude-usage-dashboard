@@ -145,6 +145,220 @@ def projection(pct, meter_ts, resets_at, now, thresholds=(70, 90, 93)):
     return p
 
 
+BOARD_VERSION = 1
+BOARD_GROUPS = ('ready', 'blocked', 'look', 'working', 'needs-you', 'needs-work', 'ideas', 'later', 'done-ish')
+BOARD_GIT_GROUPS = ('ready', 'blocked', 'look')
+BOARD_LEDGER_GROUPS = ('working', 'needs-you', 'needs-work', 'ideas', 'later', 'done-ish')
+BOARD_KINDS = ('pr', 'branch', 'repo', 'deploy', 'flagged', 'ledger', 'error')
+BOARD_SOURCES = ('github', 'repos', 'deploys', 'flagged', 'ledger', 'config')
+BOARD_SOURCE_STATES = ('ok', 'partial', 'failed', 'off')
+BOARD_CHECKS = ('pass', 'fail', 'pending', 'cancel', 'skipping', 'none', 'unread', 'unavailable')
+BOARD_BRANCH_STATES = ('ahead', 'diverged', 'gone', 'no-upstream', 'detached')
+BOARD_ERROR_REASONS = ('config', 'timeout', 'gh', 'git', 'file', 'heading', 'invalid')
+BOARD_LEDGER_REASONS = ('missing', 'exit', 'timeout', 'invalid', 'too-big', 'deadline')
+SINCE_FLOOR = 1104537600  # 2005-01-01 UTC; item dates are historical, not observations
+ULID_RE = re.compile(r'^[0-9A-HJKMNP-TV-Z]{26}$')
+BOARD_KEY_RE = re.compile(r'^[0-9a-f]{16}$')
+SHA_RE = re.compile(r'^[0-9a-f]{40}$')
+HOST_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
+PROJECT_RE = re.compile(r'^[a-z0-9-]{1,80}$')
+DUE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+SESSION_RE = re.compile(r'^[A-Za-z0-9-]{0,8}$')
+PR_URL_RE = re.compile(r'^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*$')
+
+
+def _board_text(value, chars, nbytes, allow_empty=False):
+    if not isinstance(value, str) or (not value and not allow_empty):
+        raise ValueError('invalid text')
+    if len(value) > chars or len(value.encode()) > nbytes or not value.isprintable():
+        raise ValueError('invalid text')
+
+
+def _board_count(value, high=10**7):
+    if type(value) is not int or not 0 <= value <= high:
+        raise ValueError('invalid count')
+
+
+def _board_epoch(value, low, high):
+    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+        raise ValueError('invalid time')
+
+
+def _board_claim(claim, now):
+    if not isinstance(claim, dict) or set(claim) != {'host', 'session', 'since', 'note'}:
+        raise ValueError('invalid claim')
+    if not isinstance(claim['host'], str) or not HOST_RE.fullmatch(claim['host']):
+        raise ValueError('invalid claim host')
+    if not isinstance(claim['session'], str) or not SESSION_RE.fullmatch(claim['session']):
+        raise ValueError('invalid claim session')
+    _board_epoch(claim['since'], SINCE_FLOOR, now + 300)
+    if claim['note'] is not None:
+        _board_text(claim['note'], 120, 480, allow_empty=True)
+
+
+def validate_board_item(item, now, send_text=True):
+    """Reject one board item. `since` may be any time after 2005 and not after now.
+
+    PR URLs must be exactly the URL built from owner, repo and number. A claim
+    that fails its own rules raises ValueError('claim'); the caller drops the
+    claim and keeps the row. Every other failure rejects the row.
+    """
+    if not isinstance(item, dict) or item.get('kind') not in BOARD_KINDS:
+        raise ValueError('invalid kind')
+    kind = item['kind']
+    if not isinstance(item.get('key'), str) or not BOARD_KEY_RE.fullmatch(item['key']):
+        raise ValueError('invalid key')
+    if kind == 'error':
+        if set(item) != {'kind', 'key', 'source', 'reason'}:
+            raise ValueError('invalid error item')
+        if item['source'] not in BOARD_SOURCES or item['reason'] not in BOARD_ERROR_REASONS:
+            raise ValueError('invalid error item')
+        return item
+    if item.get('group') not in (BOARD_LEDGER_GROUPS if kind == 'ledger' else BOARD_GIT_GROUPS):
+        raise ValueError('invalid group')
+
+    def since(required=True):
+        value = item.get('since')
+        if value is None and not required:
+            return
+        _board_epoch(value, SINCE_FLOOR, now + 300)
+
+    def location():
+        _board_text(item['location'], 160, 640)
+        if item['location'].startswith('/') or item['location'].startswith('~', 1):
+            raise ValueError('absolute location')
+
+    if kind == 'pr':
+        if set(item) - {'title'} != {'kind', 'key', 'group', 'repo', 'owner', 'number', 'url', 'since',
+                                     'draft', 'checks', 'reasons'}:
+            raise ValueError('invalid pr item')
+        _board_text(item['repo'], 80, 320)
+        _board_text(item['owner'], 80, 320)
+        if type(item['number']) is not int or not 1 <= item['number'] <= 10**9:
+            raise ValueError('invalid pr number')
+        url = 'https://github.com/' + item['owner'] + '/' + item['repo'] + '/pull/' + str(item['number'])
+        if item['url'] != url or not PR_URL_RE.fullmatch(item['url']):
+            raise ValueError('invalid pr url')
+        if type(item['draft']) is not bool or item['checks'] not in BOARD_CHECKS:
+            raise ValueError('invalid pr flags')
+        if not isinstance(item['reasons'], list) or not item['reasons']:
+            raise ValueError('invalid pr reasons')
+        for reason in item['reasons']:
+            if reason not in ('author', 'review-requested', 'assignee'):
+                raise ValueError('invalid pr reason')
+        since()
+        if 'title' in item:
+            _board_text(item['title'], 120, 480)
+        elif send_text:
+            raise ValueError('missing title')
+    elif kind == 'branch':
+        base = {'kind', 'key', 'group', 'repo', 'branch', 'state', 'sha', 'ahead', 'behind', 'since', 'location'}
+        if set(item) - {'subject', 'locations', 'counts_differ'} != base:
+            raise ValueError('invalid branch item')
+        _board_text(item['repo'], 80, 320)
+        _board_text(item['branch'], 100, 400)
+        if item['state'] not in BOARD_BRANCH_STATES:
+            raise ValueError('invalid branch state')
+        if not isinstance(item['sha'], str) or not SHA_RE.fullmatch(item['sha']):
+            raise ValueError('invalid sha')
+        _board_count(item['ahead'])
+        _board_count(item['behind'])
+        location()
+        since()
+        if 'subject' in item:
+            _board_text(item['subject'], 120, 480, allow_empty=True)
+    elif kind == 'repo':
+        if set(item) != {'kind', 'key', 'group', 'repo', 'state', 'location', 'since'}:
+            raise ValueError('invalid repo item')
+        _board_text(item['repo'], 80, 320)
+        if item['state'] != 'no-remote':
+            raise ValueError('invalid repo state')
+        location()
+        since()
+    elif kind == 'deploy':
+        if set(item) != {'kind', 'key', 'group', 'repo', 'behind', 'since', 'location'}:
+            raise ValueError('invalid deploy item')
+        _board_text(item['repo'], 80, 320)
+        _board_count(item['behind'], 10**7)
+        if item['behind'] < 1:
+            raise ValueError('deploy not behind')
+        location()
+        since()
+    elif kind == 'flagged':
+        if set(item) - {'title'} != {'kind', 'key', 'group', 'since'}:
+            raise ValueError('invalid flagged item')
+        if item['since'] is not None:
+            since()
+        if 'title' in item:
+            _board_text(item['title'], 120, 480)
+    else:
+        optional = {'title', 'project', 'due', 'claim'}
+        if set(item) - optional != {'kind', 'key', 'rank', 'group', 'id', 'lkind', 'since', 'overdue', 'stale'}:
+            raise ValueError('invalid ledger item')
+        if type(item['rank']) is not int or item['rank'] < 0:
+            raise ValueError('invalid rank')
+        if not isinstance(item['id'], str) or not ULID_RE.fullmatch(item['id']):
+            raise ValueError('invalid ulid')
+        if item['lkind'] not in ('ask', 'commitment'):
+            raise ValueError('invalid ledger kind')
+        since(required=False) if False else _board_epoch(item['since'], SINCE_FLOOR, now + 300)
+        if type(item['overdue']) is not bool or type(item['stale']) is not bool:
+            raise ValueError('invalid ledger flags')
+        if 'title' in item:
+            _board_text(item['title'], 120, 480)
+        if 'project' in item and item['project'] is not None:
+            if not isinstance(item['project'], str) or not PROJECT_RE.fullmatch(item['project']):
+                raise ValueError('invalid project')
+        if 'due' in item and item['due'] is not None:
+            if not isinstance(item['due'], str) or not DUE_RE.fullmatch(item['due']):
+                raise ValueError('invalid due')
+        if 'claim' in item and item['claim'] is not None:
+            try:
+                _board_claim(item['claim'], now)
+            except ValueError:
+                raise ValueError('claim')
+    return item
+
+
+def validate_board(payload, now):
+    """Reject a board payload that breaks section 4.3 or 4.6. Raises ValueError."""
+    if not isinstance(payload, dict):
+        raise ValueError('invalid payload')
+    base = {'version', 'host', 'scanned_at', 'interval_s', 'stale_days', 'old_days', 'sources', 'items', 'not_shown'}
+    if set(payload) != base or payload.get('version') != BOARD_VERSION:
+        raise ValueError('invalid payload')
+    if not isinstance(payload['host'], str) or not HOST_RE.fullmatch(payload['host']):
+        raise ValueError('invalid host')
+    _board_epoch(payload['scanned_at'], now - 9 * 86400, now + 300)
+    if type(payload['interval_s']) is not int or not 120 <= payload['interval_s'] <= 3600:
+        raise ValueError('invalid interval')
+    if type(payload['stale_days']) is not int or type(payload['old_days']) is not int:
+        raise ValueError('invalid thresholds')
+    sources = payload['sources']
+    if not isinstance(sources, dict) or set(sources) != {'github', 'repos', 'deploys', 'flagged', 'ledger'}:
+        raise ValueError('invalid sources')
+    for name, source in sources.items():
+        if not isinstance(source, dict) or source.get('state') not in BOARD_SOURCE_STATES:
+            raise ValueError('invalid source')
+        if source['last_ok'] is not None:
+            _board_epoch(source['last_ok'], now - 9 * 86400, now + 300)
+        if name == 'github' and type(source.get('truncated')) is not bool:
+            raise ValueError('invalid github source')
+        if name == 'repos':
+            for key in ('scanned', 'total', 'skipped'):
+                _board_count(source.get(key), 10**6)
+    if not isinstance(payload['items'], list):
+        raise ValueError('invalid items')
+    for item in payload['items']:
+        validate_board_item(item, now)
+    shown = payload['not_shown']
+    if not isinstance(shown, dict) or set(shown) != set(BOARD_GROUPS):
+        raise ValueError('invalid not_shown')
+    for value in shown.values():
+        _board_count(value, 10**7)
+    return payload
+
+
 def validate_account(entry, now):
     """Reject an account entry that breaks any rule in the accounts plan (4.4)."""
     def obj(v, keys):
