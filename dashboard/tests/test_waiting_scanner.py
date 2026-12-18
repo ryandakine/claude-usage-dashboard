@@ -301,6 +301,53 @@ def test_6_skipped(tmp_path):
     assert 'sub' not in names and 'shallow' not in names and 'bare' not in names
 
 
+def test_repo_root_with_nested_repos(tmp_path):
+    root, _ = repo_with_upstream(tmp_path, 'root')
+    parent = root
+    for name in ('child', 'grandchild'):
+        work, _ = repo_with_upstream(tmp_path, name)
+        parent = work.rename(parent / name)
+        git(parent, 'checkout', '-b', name + '-work')
+        commit(parent, text=name)
+
+    payload = scan_repo(tmp_path, root)
+    source = payload['sources']['repos']
+    assert source['total'] == source['scanned'] == 3
+    assert {row['branch'] for row in items(payload, 'branch')} == {'child-work', 'grandchild-work'}
+
+
+def test_broken_git_root_with_valid_nested_repo(tmp_path):
+    root = tmp_path / 'broken'
+    (root / '.git').mkdir(parents=True)
+    child = root / 'child'
+    git(tmp_path, 'init', '-b', 'main', str(child))
+    commit(child)
+
+    code, payload = run(tmp_path, config(tmp_path, roots=[{'path': str(root)}]))
+    source = payload['sources']['repos']
+    assert source['state'] == 'ok'
+    assert code == 0
+    assert source['total'] == source['scanned'] == 2
+    assert source['skipped'] == 1
+    assert [row['repo'] for row in items(payload, 'repo')] == ['child']
+
+
+def test_valid_repo_common_dir_error(tmp_path, monkeypatch):
+    root, _ = repo_with_upstream(tmp_path)
+    original = w.Runner.run
+
+    def fail_common_dir(self, program, args):
+        if '--git-common-dir' in args:
+            return None, 'exit'
+        return original(self, program, args)
+
+    monkeypatch.setattr(w.Runner, 'run', fail_common_dir)
+    code, payload = run(tmp_path, config(tmp_path, roots=[{'path': str(root)}]))
+    source = payload['sources']['repos']
+    assert code == 1
+    assert (source['state'], source['reason'], source['skipped']) == ('failed', 'git', 0)
+
+
 # 7. detached HEAD
 def test_7_detached(tmp_path):
     work, _bare = repo_with_upstream(tmp_path)

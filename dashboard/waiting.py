@@ -317,24 +317,26 @@ def walk_repos(roots, skip):
                 dirs[:] = []
                 continue
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not os.path.islink(os.path.join(current, d))]
-            if depth > root['depth']:
-                dirs[:] = []
-                continue
             git_path = os.path.join(current, '.git')
-            if os.path.isfile(git_path) and _is_submodule(git_path):
+            git_file = '.git' in files and not os.path.islink(git_path) and os.path.isfile(git_path)
+            if git_file and _is_submodule(git_path):
                 dirs[:] = []
                 continue
             # Bare checkouts have no .git marker. Git confirms the layout below.
-            bare = 'HEAD' in files and 'objects' in dirs and 'refs' in dirs
-            if '.git' in files or '.git' in dirs or bare:
+            marker = git_file or '.git' in dirs
+            bare = not marker and 'HEAD' in files and 'objects' in dirs and 'refs' in dirs
+            if marker or bare:
                 found.append(current)
+            if depth >= root['depth'] or bare:
                 dirs[:] = []
+            elif '.git' in dirs:
+                dirs.remove('.git')
     return found
 
 
 def _is_submodule(git_file):
     try:
-        text = Path(git_file).read_text()[:400]
+        text = Path(git_file).read_text(errors='replace')[:400]
     except OSError:
         return False
     match = re.match(r'gitdir:\s*(\S+)', text)
@@ -552,10 +554,14 @@ def scan_repos(runner, folders, host, cursor, deadline, common_dirs=None):
     folders = sorted(set(os.path.realpath(f) for f in folders))
     grouped, seen_common, pending = [], set(), []
     commons = {}
+    covered = []
     for folder in folders:
         common = (common_dirs or {}).get(folder)
         if common is None and common_dirs is None:
-            common = _common_dir(runner, folder)
+            common, rejected = _common_dir(runner, folder)
+            if rejected:
+                covered.append(folder)
+                continue
         if common and common in seen_common:
             continue
         if common:
@@ -569,11 +575,11 @@ def scan_repos(runner, folders, host, cursor, deadline, common_dirs=None):
         ordered = grouped[index:] + grouped[:index]
     else:
         ordered = grouped
-    items, skipped, scanned = [], 0, []
+    items, skipped, scanned = [], len(covered), []
+    total = len(grouped) + len(pending) + skipped
     reason = None
     if pending:
         reason = 'deadline' if time.monotonic() >= deadline else 'git'
-    covered = []
     for folder in ordered:
         if time.monotonic() >= deadline:
             reason = 'deadline'
@@ -591,7 +597,6 @@ def scan_repos(runner, folders, host, cursor, deadline, common_dirs=None):
             skipped += 1
         items.extend(found)
     cursor_next = ordered[len(scanned) % len(ordered)] if scanned else cursor
-    total = len(grouped) + len(pending)
     if reason == 'deadline' or (covered and len(covered) < total):
         state, reason = 'partial', reason or 'deadline'
     elif reason:
@@ -603,11 +608,18 @@ def scan_repos(runner, folders, host, cursor, deadline, common_dirs=None):
 
 
 def _common_dir(runner, folder):
-    out, why = runner.run('git', ['-C', folder, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
+    # Pin discovery to this marker. An empty .git can otherwise resolve to a parent repo.
+    marker = '.git' if os.path.exists(os.path.join(folder, '.git')) else '.'
+    out, why = runner.run('git', ['-C', folder, '--git-dir=' + marker, 'rev-parse',
+                                  '--path-format=absolute', '--git-common-dir'])
+    if why == 'exit':
+        # A valid marker with a failing common-dir query is still a Git error.
+        _, probe = runner.run('git', ['-C', folder, 'rev-parse', '--resolve-git-dir', marker])
+        return None, probe == 'exit'
     if why or not out:
-        return None
+        return None, False
     common = out.strip()
-    return common if os.path.isabs(common) else None
+    return (common if os.path.isabs(common) else None), False
 
 
 # --- github, deploys, flagged, ledger ---------------------------------------
