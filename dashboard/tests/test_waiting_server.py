@@ -372,3 +372,56 @@ def test_response_is_trimmed_to_one_mebibyte():
     assert view['not_shown']['ready'] == 8 * 1500 - len(view['groups']['ready'])
     kept = view['groups']['ready']
     assert kept == sorted(kept, key=lambda row: row['since'])
+
+
+# --- review 1 fixes (Ziggy, 2026-12-18) ----------------------------------------
+
+def test_19_disagreeing_counts_regroup_the_row_like_the_scanner(running):
+    # One machine saw the branch only ahead (ready), the other saw it behind
+    # too. The merged row shows ahead 2 and behind 4, so it is diverged and
+    # belongs under "Needs a look", the same rule the scanner applies to two
+    # folders on one machine. Leaving it under "Ready" would offer a push
+    # that cannot fast-forward.
+    port, _store = running
+    ingest(port, payload('laptop', [branch('ab' * 8, '~/one', 2, 0)]))
+    ingest(port, payload('other', [branch('ab' * 8, '~/two', 1, 4)]))
+    board_now = read(port)[1]
+    assert board_now['groups']['ready'] == []
+    row, = board_now['groups']['look']
+    assert (row['state'], row['ahead'], row['behind']) == ('diverged', 2, 4)
+
+
+def _ledger_host(items):
+    body = payload('laptop', items)
+    body['not_shown'] = {group: 0 for group in (*core.BOARD_GROUPS, 'errors')}
+    return [(NOW, body)]
+
+
+def test_trim_strips_stale_later_text_before_working_text():
+    # W18: stale Later rows are the first ledger rows to lose their text. The
+    # Working rows (what an agent is doing right now) keep theirs.
+    from dashboard import waiting_board as board
+    working = [ledger(f'01J0000000000000000000W{n:03d}', 'working', n, title='w' * 120, since=NOW - 3600)
+               for n in range(25)]
+    later = [dict(ledger(f'01J0000000000000000000X{n:03d}', 'later', 100 + n, title='l' * 120,
+                         since=NOW - 200 * 86400)) for n in range(25)]
+    stored = _ledger_host(working + later)
+    full = len(board.render(stored, NOW, budget=10**9))
+    view = json.loads(board.render(stored, NOW, budget=full - 15 * 130))
+    assert all(row.get('title') == 'w' * 120 for row in view['groups']['working'])
+    assert any('title' not in row for row in view['groups']['later'])
+
+
+def test_trim_drops_the_oldest_rows_across_groups_first():
+    # W11: after the 20-row reservation, rows go oldest first wherever they
+    # are, not group by group in page order. The old "look" rows go before any
+    # recent "ready" row.
+    from dashboard import waiting_board as board
+    ready = [dict(pr_item(n + 1), key=f'{n:016x}', since=NOW - 86400 - n) for n in range(40)]
+    look = [branch(f'{n + 100:016x}', f'~/r{n}', 1, 1, since=NOW - 100 * 86400 - n) for n in range(40)]
+    stored = _ledger_host(ready + look)
+    full = len(board.render(stored, NOW, budget=10**9))
+    view = json.loads(board.render(stored, NOW, budget=full * 3 // 4))
+    assert len(view['groups']['ready']) == 40
+    assert 20 <= len(view['groups']['look']) < 40
+    assert view['not_shown']['look'] == 40 - len(view['groups']['look'])

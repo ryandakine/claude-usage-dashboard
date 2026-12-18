@@ -114,7 +114,12 @@ def merge_hosts(rows):
                 current['counts_differ'] = True
                 current['ahead'] = max(current.get('ahead') or 0, item.get('ahead') or 0)
                 current['behind'] = max(current.get('behind') or 0, item.get('behind') or 0)
-    ledger = [(host, item) for host, key, item in order if item.get('kind') == 'ledger']
+                # Same rule as the scanner's own merge: larger counts that are
+                # both nonzero mean the branch has diverged.
+                if current['ahead']:
+                    current['state'] = 'diverged' if current['behind'] else 'ahead'
+                    current['group'] = 'look' if current['behind'] else 'ready'
+    ledger =[(host, item) for host, key, item in order if item.get('kind') == 'ledger']
     return [merged[key] if item.get('kind') != 'ledger' else dict(item, places=[_place(item, host)])
             for host, key, item in order], ledger
 
@@ -176,43 +181,42 @@ def _drop_first(row):
 def _trim(board, budget):
     """Trim the response to `budget` bytes: text first, then rows past 20 per group (W11).
 
-    Each group keeps its newest rows, except a ledger group, which keeps the
-    ledger's own order. Stale Later rows lose their text, then their place,
-    before any other row does (W18).
+    One order across all groups: stale Later rows first (W18), then the
+    oldest rows wherever they are. Text goes in that order; then rows go in
+    that order while their group has more than 20, then while it has any.
     """
     size = len(dumps(board).encode())
     if size <= budget:
         return board
     groups = board['groups']
-
-    def sacrifice(name):
-        rows = groups.get(name) or []
-        if name in core.BOARD_LEDGER_GROUPS:
-            return list(rows)
-        return sorted(rows, key=_drop_first)
-
-    for name in GROUP_ORDER:
-        for row in sacrifice(name):
-            if size <= budget:
-                return board
-            before = len(dumps(row).encode())
-            for field in TEXT_FIELDS:
-                row.pop(field, None)
-            claim = row.get('claim')
-            if isinstance(claim, dict):
-                claim.pop('note', None)
-            size -= before - len(dumps(row).encode())
+    order = sorted(((name, row) for name, rows in groups.items() for row in rows),
+                   key=lambda pair: (_drop_first(pair[1]), pair[1].get('key') or ''))
+    for _name, row in order:
+        if size <= budget:
+            return board
+        before = len(dumps(row).encode())
+        for field in TEXT_FIELDS:
+            row.pop(field, None)
+        claim = row.get('claim')
+        if isinstance(claim, dict):
+            claim.pop('note', None)
+        size -= before - len(dumps(row).encode())
+    left = {name: len(rows) for name, rows in groups.items()}
+    dropped = set()
     for floor in (20, 0):
-        for name in GROUP_ORDER:
-            rows = groups.get(name) or []
-            order = sacrifice(name)
-            while size > budget and len(rows) > floor and order:
-                row = order.pop(0)
-                rows.remove(row)
-                count = board['not_shown'].get(name, 0)
-                board['not_shown'][name] = count + 1
-                size -= len(dumps(row).encode())
-                size += len(str(count + 1)) - len(str(count))
+        for name, row in order:
+            if size <= budget:
+                break
+            if id(row) in dropped or left[name] <= floor:
+                continue
+            dropped.add(id(row))
+            left[name] -= 1
+            count = board['not_shown'].get(name, 0)
+            board['not_shown'][name] = count + 1
+            size -= len(dumps(row).encode())
+            size += len(str(count + 1)) - len(str(count))
+    for name, rows in groups.items():
+        rows[:] = [row for row in rows if id(row) not in dropped]
     return board
 
 
