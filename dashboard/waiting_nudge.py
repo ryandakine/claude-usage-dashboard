@@ -133,7 +133,9 @@ def _absolute(value):
 
 def check_server(server):
     """The base URL for an origin-only `server`; the key goes nowhere else."""
-    if not isinstance(server, str) or not SERVER_RE.fullmatch(server) or any(c in server for c in '@?#'):
+    # '%' too: urllib unquotes the host before connecting, so 'host%3A8443'
+    # would reach port 8443 while the check below sees no port.
+    if not isinstance(server, str) or not SERVER_RE.fullmatch(server) or any(c in server for c in '@?#%'):
         raise ConfigError('server: must be an origin such as https://example.com')
     try:
         base = collector.validate_url(server)
@@ -180,7 +182,15 @@ def load_config(path, rt):
 
 
 def _time(value):
-    return value is None or (type(value) in (int, float) and math.isfinite(value) and value >= 0)
+    if value is None:
+        return True
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        return False
+    try:
+        datetime.fromtimestamp(value)
+    except (OverflowError, OSError, ValueError):
+        return False
+    return True
 
 
 def load_state(path, rt):
@@ -201,8 +211,12 @@ def load_state(path, rt):
     return state
 
 
-def write_state(path, state):
-    """Replace the state file atomically: a 0600 temp file in the same folder, then rename."""
+def stage_state(path, state):
+    """Write the next state to a 0600 temp file in the same folder and return its path.
+
+    Staged before the notifier runs, so a disk that cannot take the state stops
+    the send instead of letting the same message repeat every day.
+    """
     body = dict(state, seen=[list(pair) for pair in state['seen']])
     fd, temp = tempfile.mkstemp(prefix='.nudge-', dir=path.parent)
     try:
@@ -212,10 +226,29 @@ def write_state(path, state):
             handle.write('\n')
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, path)
+    except BaseException:
+        os.unlink(temp)
+        raise
+    return temp
+
+
+def write_state(path, state):
+    """Replace the state file atomically: a staged temp file, then rename."""
+    os.replace(stage_state(path, state), path)
+
+
+def notify_then_save(command, message, home, timeout, path, state):
+    """Stage the state, run the notifier, and keep the state only when it exits 0."""
+    staged = stage_state(path, state)
+    try:
+        if not notify(command, message, home, timeout):
+            return False
+        os.replace(staged, path)
+        staged = None
+        return True
     finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
+        if staged is not None:
+            os.unlink(staged)
 
 
 def _valid_board(board):
@@ -497,9 +530,9 @@ def cycle(config, key, state, rt, home, state_path):
             if state['outage_since'] != since:
                 write_state(state_path, dict(state, outage_since=since))
             return 0
-        if not notify(config['notify_command'], line, home, rt.notify_timeout):
+        if not notify_then_save(config['notify_command'], line, home, rt.notify_timeout, state_path,
+                                dict(state, outage_since=since, last_error_line=now)):
             return 1
-        write_state(state_path, dict(state, outage_since=since, last_error_line=now))
         return 0
     message, shown, seen = board_message(board, state, config, now, rt)
     if state_path is None:
@@ -512,10 +545,10 @@ def cycle(config, key, state, rt, home, state_path):
         write_state(state_path, dict(state, seen=seen, outage_since=None))
         log('nothing new')
         return 0
-    if not notify(config['notify_command'], message, home, rt.notify_timeout):
-        return 1
     seen = seen + [pair for pair in shown if pair not in seen]
-    write_state(state_path, dict(state, seen=seen, last_sent=now, outage_since=None))
+    if not notify_then_save(config['notify_command'], message, home, rt.notify_timeout, state_path,
+                            dict(state, seen=seen, last_sent=now, outage_since=None)):
+        return 1
     log('sent ' + str(len(shown)) + ' line(s)')
     return 0
 

@@ -10,6 +10,7 @@ import os
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -719,10 +720,11 @@ def test_17_key_stays_out_of_the_log_when_the_fetch_raises(tmp_path, board, capf
 @pytest.mark.parametrize('server', [
     '{url}/board', '{url}/api', 'http://user:pw@{host}', 'http://@{host}', '{url}?x=1', '{url}#top',
     'http://example.com', 'ftp://{host}', '{url}/ ', ' {url}', 'http://127.0.0.1:99999', 'http://127.0.0.1:0',
+    'https://board.example%3A8443', 'http://127.0.0.1%3A{port}',
 ])
 def test_17_bad_server_refused_before_any_request(tmp_path, board, server):
     host = board.url.split('://', 1)[1]
-    owner = Owner(tmp_path, server.format(url=board.url, host=host))
+    owner = Owner(tmp_path, server.format(url=board.url, host=host, port=host.rsplit(':', 1)[1]))
     board.serve(response([ledger('l1', overdue=True)], [nxt('l1', 'overdue')]))
     assert owner.run(MON) == 2
     assert board.requests == [] and owner.inbox() == []
@@ -848,3 +850,56 @@ def test_13_a_next_entry_whose_row_was_trimmed_shows_reason_words_only(tmp_path,
     board.serve(response([], [nxt('gone', 'waiting')]))
     assert owner.run(MON) == 0
     assert owner.inbox()[0].split('\n')[1] == '- waiting on you'
+
+
+# Review 2 (Codex)
+
+def test_16_a_state_that_cannot_be_saved_stops_the_send(tmp_path, board):
+    owner = Owner(tmp_path, board.url)
+    board.serve(response([ledger('l1', overdue=True)], [nxt('l1', 'overdue')]))
+    owner.state_path.parent.mkdir(parents=True, exist_ok=True)
+    # The lock file exists, so only the state save can fail in the read-only folder.
+    private(owner.state_path.parent / 'nudge.lock', '')
+    owner.state_path.parent.chmod(0o500)
+    try:
+        assert owner.run(MON) == 1
+        assert owner.inbox() == []
+    finally:
+        owner.state_path.parent.chmod(0o700)
+    assert owner.run(MON) == 0
+    assert len(owner.inbox()) == 1
+    assert owner.run(MON + DAY) == 0
+    assert len(owner.inbox()) == 1
+    assert not [p for p in owner.state_path.parent.iterdir() if p.name.startswith('.nudge-')]
+
+
+@pytest.mark.parametrize('field', ['last_sent', 'outage_since', 'last_error_line'])
+def test_15_a_state_time_out_of_range_is_a_config_error(tmp_path, board, field):
+    owner = Owner(tmp_path, board.url)
+    board.serve(response([ledger('l1', overdue=True)], [nxt('l1', 'overdue')]))
+    state = {'seen': [], 'last_sent': None, 'outage_since': None, 'last_error_line': None}
+    state[field] = 1e20
+    owner.state(state)
+    assert owner.run(MON) == 2
+    assert board.requests == []
+
+
+def test_17_proxy_variables_set_before_start_are_ignored(tmp_path, board):
+    """A fresh interpreter with every proxy variable set: the key still goes straight to the board."""
+    proxy = FakeBoard()
+    try:
+        owner = Owner(tmp_path, board.url)
+        owner.config['notify_command'] = '/usr/bin/true'
+        owner.save()
+        board.serve(response([ledger('l1', overdue=True)], [nxt('l1', 'overdue')]))
+        env = {'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+        for name in ('HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'):
+            env[name] = proxy.url
+        result = subprocess.run([sys.executable, '-m', 'dashboard.waiting_nudge', '--dry-run'],
+                                cwd=str(Path(__file__).resolve().parents[2]), env=env,
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        assert proxy.requests == []
+        assert [path for path, _headers in board.requests] == ['/api/waiting']
+    finally:
+        proxy.close()
