@@ -176,6 +176,60 @@ Upgrade the server before the collectors. A server accepts both the previous
 snapshot format and this one, so an old collector keeps reporting; a new
 collector sending to an old server is rejected.
 
+## Daily task board nudge
+
+`waiting_nudge.py` reads `GET /api/waiting` with the board's read key and pipes
+a short plain-text message (at most 600 characters) to a program you choose,
+which delivers it to your phone. It sends only when something is new in Do
+next or a ledger ask has newly gone overdue, plus one summary a week; a quiet
+day sends nothing. It never writes to the board, the ledger or any repo.
+
+The collector install copies it and installs `usage-waiting-nudge.service` and
+`usage-waiting-nudge.timer` (daily at 09:00, catching up at the next start if
+the machine was off), but **does not enable them**. The nudge stays off until
+the owner turns it on with `systemctl --user enable --now usage-waiting-nudge.timer`.
+
+Config, `~/.config/usage-dashboard/nudge.json` (0600, owned by you):
+
+```json
+{
+  "server": "https://example.invalid:8790",
+  "read_key_file": "/path/to/read-key",
+  "notify_command": "/path/to/notify-phone",
+  "detail": "counts",
+  "weekly_day": "sun"
+}
+```
+
+- `server`: the board's origin only (no path, no credentials); HTTPS, or HTTP
+  to loopback.
+- `read_key_file`: absolute path to a 0600 file holding the 64-character
+  lowercase hex read key. The key is never taken from arguments or the
+  environment and never printed.
+- `notify_command`: absolute path to an executable that reads the message on
+  stdin. It runs without a shell, with only `PATH`, `HOME` and `LANG` set, its
+  output discarded, and is killed after 20 seconds. It, and every folder above
+  it, must be owned by you or root and not writable by group or others, with no
+  symlinks on the way.
+- `detail`: `counts` (default) sends counts and reasons only; `names` adds the
+  repo or project and the board URL; `titles` also adds item titles. The
+  message passes through your phone channel's service, so the default carries
+  no names.
+- `weekly_day`: `mon` to `sun` (default `sun`), the day of the weekly summary.
+
+Unknown keys, wrong types, files open to group or others, or a malformed state
+file stop the run with exit 2 before any request. State lives in
+`~/.local/state/usage-dashboard/nudge.json`; a rejected key or an unreachable
+board sends at most one error line a day. Preview the message without sending
+it or writing state:
+
+```bash
+python3 ~/.local/share/usage-dashboard/waiting_nudge.py --dry-run
+```
+
+It exits 0 when it would send and 3 when it would stay quiet. Uninstalling the
+collector removes the units and keeps the nudge config and state.
+
 ## Meter-file contract
 
 The status-line writer supplies an object with `ts` (epoch seconds), `seven_day`

@@ -48,6 +48,9 @@ def test_installer_dry_run(tmp_path,part,extra,uninstall):
     if part=='collector':
         assert 'systemctl --user' in result.stdout
         assert 'usage-waiting.timer' in result.stdout and 'usage-waiting.service' in result.stdout
+        assert 'usage-waiting-nudge.timer' in result.stdout and 'usage-waiting-nudge.service' in result.stdout
+        if not uninstall:
+            assert 'not enabled' in result.stdout
 
 
 def test_units():
@@ -72,6 +75,14 @@ def test_units():
     # not through the service), so the board would never update.
     assert 'OnCalendar=*:0/5' in waiting_timer and 'Persistent=true' in waiting_timer
     assert 'OnUnitActiveSec' not in waiting_timer
+    nudge=(DASH/'systemd/usage-waiting-nudge.service').read_text()
+    for setting in ('Type=oneshot','UMask=0077'):
+        assert setting in nudge
+    assert '/waiting_nudge.py' in nudge and '--dry-run' not in nudge
+    nudge_timer=(DASH/'systemd/usage-waiting-nudge.timer').read_text()
+    # Once a day on the clock; a machine off at 09:00 catches up at next start.
+    assert 'OnCalendar=*-*-* 09:00' in nudge_timer and 'Persistent=true' in nudge_timer
+    assert 'OnUnitActiveSec' not in nudge_timer
 
 
 def test_t24_waiting_key_stays_on_its_request():

@@ -1,0 +1,9 @@
+[Unit]
+Description=Send the task board nudge to the owner's phone
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/usage-dashboard/waiting_nudge.py
+Nice=10
+TimeoutStartSec=2min
+UMask=0077
