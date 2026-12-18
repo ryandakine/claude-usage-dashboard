@@ -286,7 +286,8 @@ def next_up(board, limit=NEXT_LIMIT):
         if row.get('silent'):
             return False
         hosts = [place.get('host') for place in row.get('places') or []]
-        return not (hosts and all((name, source_of(row)) in failed for name in hosts))
+        # A row with no reporting host cannot be confirmed by any scan: skip it.
+        return bool(hosts) and not all((name, source_of(row)) in failed for name in hosts)
 
     def rows(group):
         return [row for row in (board.get('groups') or {}).get(group) or [] if eligible(row)]
@@ -301,7 +302,7 @@ def next_up(board, limit=NEXT_LIMIT):
             soon.append((row, 'due-soon', days))
     tiers += soon
     tiers += [(row, 'pr-ready', None) for row in _oldest_first(ready) if row.get('kind') == 'pr'
-              and row.get('draft') is False and row.get('checks') in ('pass', 'none') and not row.get('stale')]
+              and row.get('draft') is not True and row.get('checks') in ('pass', 'none') and not row.get('stale')]
     tiers += [(row, 'not-deployed', None) for row in _oldest_first(ready) if row.get('kind') == 'deploy']
     tiers += [(row, 'unpushed', None) for row in _oldest_first(ready) if row.get('kind') == 'branch'
               and row.get('state') == 'ahead' and not row.get('stale')]

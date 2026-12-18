@@ -113,9 +113,9 @@ def test_2_blocked_stale_and_draft_rows_never_fill_tiers_3_to_5():
         row('flag', 'flagged', 'ready', since=None),
     ]
     entries = board.next_up(view(rows))
-    # Only the oldest slot may pick one of them, and never the flagged row.
-    assert [entry['why'] for entry in entries] == ['oldest']
-    assert 'flag' not in keys(entries)
+    # Only the oldest slot may pick one of them (the oldest dated, ties by key),
+    # and never the flagged row.
+    assert whys(entries) == [('draft', 'oldest')]
 
 
 def test_2_silent_rows_and_rows_from_a_failed_source_are_skipped_before_the_limit():
@@ -180,6 +180,21 @@ def test_4_the_oldest_row_already_listed_is_not_listed_twice():
     assert whys(entries) == [('a0', 'overdue'), ('oldest-pr', 'pr-ready')]
 
 
+@pytest.mark.parametrize('kind, fields', [('deploy', {'behind': 2}),
+                                           ('branch', {'state': 'ahead', 'ahead': 1, 'stale': True})])
+def test_4_deploy_and_branch_rows_can_take_the_oldest_slot(kind, fields):
+    rows = [ask(f'a{n}', n, overdue=True) for n in range(5)]
+    rows.append(row('old-' + kind, kind, 'ready', since=NOW - 90 * DAY, **fields))
+    rows.append(row('newer-pr', 'pr', 'blocked', since=NOW - 30 * DAY, draft=True, checks='none'))
+    assert board.next_up(view(rows))[4] == {'key': 'old-' + kind, 'why': 'oldest'}
+
+
+def test_2_a_row_without_places_is_never_listed():
+    item = pr('p')
+    item['places'] = []
+    assert board.next_up(view([item])) == []
+
+
 def test_4_a_look_row_never_takes_the_oldest_slot():
     rows = [row('look', 'branch', 'look', state='diverged', since=NOW - 900 * DAY),
             row('blocked', 'pr', 'blocked', since=NOW - 20 * DAY, draft=True, checks='none')]
@@ -208,6 +223,11 @@ def test_5_trim_removes_listed_keys_and_does_not_refill():
     present = {row['key'] for rows in small['groups'].values() for row in rows}
     assert all(entry['key'] in present for entry in small['next'])
     assert keys(small['next']) == [key for key in keys(full['next']) if key in present]
+
+
+def test_5_a_budget_that_removes_every_listed_row_leaves_next_empty():
+    tiny = json.loads(board.render(_prs(40), NOW, budget=2000))
+    assert tiny['next'] == []
 
 
 def test_5_a_text_only_trim_keeps_the_row_listed():
