@@ -1312,6 +1312,41 @@ body.zone-stop .weekly-panel {
   border: 1px solid #ff9f1c;
 }
 
+.tasks-next {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background-color: var(--panel-raised);
+  border: 2px solid #9ae7ff;
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.tasks-next-list {
+  margin: 0;
+  padding-left: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tasks-next-item {
+  overflow-wrap: anywhere;
+}
+
+.tasks-next-item > * + * {
+  margin-left: 12px;
+}
+
+.tasks-next-place {
+  color: var(--text-secondary);
+}
+
+.tasks-next-why {
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
 .tasks-fold {
   display: flex;
   flex-direction: column;

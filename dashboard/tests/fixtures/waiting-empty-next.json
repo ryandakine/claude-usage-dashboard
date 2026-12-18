@@ -1,0 +1,137 @@
+{
+  "generated_at": 1765850000,
+  "stale_days": 14,
+  "old_days": 120,
+  "groups": {
+    "working": [],
+    "needs-you": [],
+    "ready": [],
+    "blocked": [],
+    "look": [
+      {
+        "kind": "branch",
+        "key": "d100000000000002",
+        "group": "look",
+        "repo": "notes",
+        "branch": "feat/x",
+        "state": "diverged",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 2,
+        "since": 1765677200,
+        "location": "~/notes",
+        "subject": "work on feat/x",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/notes"
+          }
+        ],
+        "age_days": 2,
+        "stale": false,
+        "old": false,
+        "silent": false
+      }
+    ],
+    "needs-work": [],
+    "ideas": [
+      {
+        "kind": "ledger",
+        "key": "d100000000000001",
+        "group": "ideas",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FE0",
+        "lkind": "ask",
+        "since": 1765590800,
+        "overdue": false,
+        "stale": false,
+        "title": "IDEA: dark mode",
+        "project": "example-app",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 3,
+        "old": false,
+        "silent": false
+      }
+    ],
+    "later": [],
+    "done-ish": []
+  },
+  "not_shown": {
+    "ready": 0,
+    "blocked": 0,
+    "look": 0,
+    "working": 0,
+    "needs-you": 0,
+    "needs-work": 0,
+    "ideas": 0,
+    "later": 0,
+    "done-ish": 0,
+    "errors": 0
+  },
+  "hosts": [
+    {
+      "name": "laptop",
+      "received_at": 1765850000,
+      "scanned_at": 1765850000,
+      "silent": false,
+      "sources": {
+        "github": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "truncated": false
+        },
+        "repos": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "scanned": 1,
+          "total": 1,
+          "skipped": 0
+        },
+        "deploys": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null
+        },
+        "flagged": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null
+        },
+        "ledger": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "counts": {
+            "working": 0,
+            "needs-you": 0,
+            "needs-work": 0,
+            "ideas": 1,
+            "later": 0,
+            "done-ish": 0
+          },
+          "stale_later": 0,
+          "bad_claims": 0
+        }
+      }
+    }
+  ],
+  "counts": {
+    "working": 0,
+    "needs-you": 0,
+    "ready": 0,
+    "blocked": 0,
+    "look": 1,
+    "needs-work": 0,
+    "ideas": 1,
+    "later": 0,
+    "done-ish": 0
+  },
+  "ledger_host": "laptop",
+  "next": []
+}

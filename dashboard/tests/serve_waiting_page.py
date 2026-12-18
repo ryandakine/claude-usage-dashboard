@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -43,8 +44,8 @@ def ledger_row(key, group, rank, ulid, title, lkind='ask', since=NOW - 3 * DAY, 
                 overdue=False, stale=stale, title=title, project='example-app', **extra)
 
 
-def payload(host, items, ledger):
-    return {'version': 1, 'host': host, 'scanned_at': NOW, 'interval_s': 300, 'stale_days': 14,
+def payload(host, items, ledger, stale_days=14):
+    return {'version': 1, 'host': host, 'scanned_at': NOW, 'interval_s': 300, 'stale_days': stale_days,
             'old_days': 120, 'sources': sources(ledger), 'items': items,
             'not_shown': {name: 0 for name in (*core.BOARD_GROUPS, 'errors')}}
 
@@ -97,21 +98,101 @@ def payloads():
     return [payload('laptop', laptop, failed), payload('desktop', desktop, off)]
 
 
-def board():
-    """The GET /api/waiting body the real server code builds from payloads().
+def good_ledger(items):
+    counts = {name: 0 for name in core.BOARD_LEDGER_GROUPS}
+    for item in items:
+        if item['kind'] == 'ledger':
+            counts[item['group']] += 1
+    return source(counts=counts, stale_later=0, bad_claims=0)
+
+
+def pr(key, group, number, since, title, draft=False, checks='pass', repo='dashboard'):
+    return dict(kind='pr', key=key, group=group, repo=repo, owner='example', number=number,
+                url='https://github.com/example/' + repo + '/pull/' + str(number), since=since, draft=draft,
+                checks=checks, reasons=['author'], title=title)
+
+
+def ahead(key, repo, name, since, group='ready', state='ahead', behind=0):
+    return dict(kind='branch', key=key, group=group, repo=repo, branch=name, state=state, sha='c' * 40,
+                ahead=2, behind=behind, since=since, location='~/' + repo, subject='work on ' + name)
+
+
+def next_payloads():
+    """Do next with five reasons, and the "less to read" folds (improvements I1, I2).
+
+    Stale threshold 30 days. The strip lists an overdue ask with a script tag in
+    its title, a due-soon ask, a ready PR, a deploy and the oldest blocked PR.
+    Four asks share one project, one has no title (as a private item arrives).
+    One repo has 5 fresh and 5 stale ready branches; each git group has stale rows.
+    """
+    items = [
+        dict(ledger_row('b100000000000001', 'needs-you', 0, '01ARZ3NDEKTSV4RRFFQ69G5FC0',
+                        '<script>alert(2)</script> pay the invoice', due='2025-12-10'), overdue=True),
+        ledger_row('b100000000000002', 'needs-you', 1, '01ARZ3NDEKTSV4RRFFQ69G5FC1', 'sign the lease',
+                   due='2025-12-18'),
+        ledger_row('b100000000000003', 'needs-you', 2, '01ARZ3NDEKTSV4RRFFQ69G5FC2', 'answer the email'),
+        {k: v for k, v in ledger_row('b100000000000004', 'needs-you', 3, '01ARZ3NDEKTSV4RRFFQ69G5FC3', '').items()
+         if k != 'title'},
+        pr('b100000000000005', 'ready', 21, NOW - 2 * DAY, 'add the strip'),
+        dict(kind='deploy', key='b100000000000006', group='ready', repo='site', behind=4,
+             since=NOW - 3 * DAY, location='~/site-prod'),
+        dict(kind='flagged', key='b100000000000007', group='ready', since=NOW - 5 * DAY,
+             title='agent note: check the backups'),
+        pr('b100000000000008', 'blocked', 22, NOW - 300 * DAY, 'old draft', draft=True, checks='fail'),
+        pr('b100000000000009', 'blocked', 23, NOW - 4 * DAY, 'fix the tests', checks='fail'),
+        ahead('b10000000000000a', 'scratch', 'feat/old', NOW - 50 * DAY, group='look', state='diverged', behind=3),
+        ahead('b10000000000000b', 'scratch', 'feat/new', NOW - 2 * DAY, group='look', state='diverged', behind=1),
+    ]
+    for n in range(5):
+        items.append(ahead('b2000000000000%02x' % n, 'big', 'feat/fresh-%d' % n, NOW - (n + 1) * 3600))
+        items.append(ahead('b3000000000000%02x' % n, 'big', 'feat/stale-%d' % n, NOW - (40 + n) * DAY))
+    return [payload('laptop', items, good_ledger(items), stale_days=30)]
+
+
+def quiet_payloads():
+    """Do next with the two remaining reasons: a branch not pushed and an ask waiting."""
+    items = [ledger_row('c100000000000001', 'needs-you', 0, '01ARZ3NDEKTSV4RRFFQ69G5FD0', 'call the landlord'),
+             ahead('c100000000000002', 'notes', 'feat/notes', NOW - 3 * DAY)]
+    return [payload('laptop', items, good_ledger(items))]
+
+
+def empty_payloads():
+    """Nothing to do next: an idea and a branch that only needs a look."""
+    items = [ledger_row('d100000000000001', 'ideas', 0, '01ARZ3NDEKTSV4RRFFQ69G5FE0', 'IDEA: dark mode'),
+             ahead('d100000000000002', 'notes', 'feat/x', NOW - 2 * DAY, group='look', state='diverged', behind=2)]
+    return [payload('laptop', items, good_ledger(items))]
+
+
+VARIANTS = {'waiting.json': payloads, 'waiting-next.json': next_payloads,
+            'waiting-next-b.json': quiet_payloads, 'waiting-empty-next.json': empty_payloads}
+
+
+def board(build=payloads):
+    """The GET /api/waiting body the real server code builds from `build()`.
 
     Every payload goes through the server's own validator and projection, so
     the page is checked against what production sends, not a hand-made copy.
+    The server's local date decides due-soon days, so the fixture is built in UTC.
     """
     stored = []
-    for body in payloads():
+    for body in build():
         core.validate_board(body, NOW)
         stored.append((NOW, body))
-    return json.loads(waiting_board.render(stored, NOW))
+    zone = os.environ.get('TZ')
+    os.environ['TZ'] = 'UTC'
+    time.tzset()
+    try:
+        return json.loads(waiting_board.render(stored, NOW))
+    finally:
+        if zone is None:
+            del os.environ['TZ']
+        else:
+            os.environ['TZ'] = zone
+        time.tzset()
 
 
 def write_fixture(path):
-    path.write_text(json.dumps(board(), indent=2) + '\n')
+    path.write_text(json.dumps(board(VARIANTS.get(path.name, payloads)), indent=2) + '\n')
 
 
 class Handler(server.Handler):

@@ -1,0 +1,599 @@
+{
+  "generated_at": 1765850000,
+  "stale_days": 30,
+  "old_days": 120,
+  "groups": {
+    "working": [],
+    "needs-you": [
+      {
+        "kind": "ledger",
+        "key": "b100000000000001",
+        "group": "needs-you",
+        "rank": 0,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC0",
+        "lkind": "ask",
+        "since": 1765590800,
+        "overdue": true,
+        "stale": false,
+        "title": "<script>alert(2)</script> pay the invoice",
+        "project": "example-app",
+        "due": "2025-12-10",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 3,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "ledger",
+        "key": "b100000000000002",
+        "group": "needs-you",
+        "rank": 1,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC1",
+        "lkind": "ask",
+        "since": 1765590800,
+        "overdue": false,
+        "stale": false,
+        "title": "sign the lease",
+        "project": "example-app",
+        "due": "2025-12-18",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 3,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "ledger",
+        "key": "b100000000000003",
+        "group": "needs-you",
+        "rank": 2,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC2",
+        "lkind": "ask",
+        "since": 1765590800,
+        "overdue": false,
+        "stale": false,
+        "title": "answer the email",
+        "project": "example-app",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 3,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "ledger",
+        "key": "b100000000000004",
+        "group": "needs-you",
+        "rank": 3,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC3",
+        "lkind": "ask",
+        "since": 1765590800,
+        "overdue": false,
+        "stale": false,
+        "project": "example-app",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 3,
+        "old": false,
+        "silent": false
+      }
+    ],
+    "ready": [
+      {
+        "kind": "branch",
+        "key": "b300000000000004",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/stale-4",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1762048400,
+        "location": "~/big",
+        "subject": "work on feat/stale-4",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 44,
+        "stale": true,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b300000000000003",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/stale-3",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1762134800,
+        "location": "~/big",
+        "subject": "work on feat/stale-3",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 43,
+        "stale": true,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b300000000000002",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/stale-2",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1762221200,
+        "location": "~/big",
+        "subject": "work on feat/stale-2",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 42,
+        "stale": true,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b300000000000001",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/stale-1",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1762307600,
+        "location": "~/big",
+        "subject": "work on feat/stale-1",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 41,
+        "stale": true,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b300000000000000",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/stale-0",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1762394000,
+        "location": "~/big",
+        "subject": "work on feat/stale-0",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 40,
+        "stale": true,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "flagged",
+        "key": "b100000000000007",
+        "group": "ready",
+        "since": 1765418000,
+        "title": "agent note: check the backups",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 5,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "deploy",
+        "key": "b100000000000006",
+        "group": "ready",
+        "repo": "site",
+        "behind": 4,
+        "since": 1765590800,
+        "location": "~/site-prod",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/site-prod"
+          }
+        ],
+        "age_days": 3,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "pr",
+        "key": "b100000000000005",
+        "group": "ready",
+        "repo": "dashboard",
+        "owner": "example",
+        "number": 21,
+        "url": "https://github.com/example/dashboard/pull/21",
+        "since": 1765677200,
+        "draft": false,
+        "checks": "pass",
+        "reasons": [
+          "author"
+        ],
+        "title": "add the strip",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 2,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b200000000000004",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/fresh-4",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765832000,
+        "location": "~/big",
+        "subject": "work on feat/fresh-4",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b200000000000003",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/fresh-3",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765835600,
+        "location": "~/big",
+        "subject": "work on feat/fresh-3",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b200000000000002",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/fresh-2",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765839200,
+        "location": "~/big",
+        "subject": "work on feat/fresh-2",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b200000000000001",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/fresh-1",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765842800,
+        "location": "~/big",
+        "subject": "work on feat/fresh-1",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b200000000000000",
+        "group": "ready",
+        "repo": "big",
+        "branch": "feat/fresh-0",
+        "state": "ahead",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 0,
+        "since": 1765846400,
+        "location": "~/big",
+        "subject": "work on feat/fresh-0",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/big"
+          }
+        ],
+        "age_days": 0,
+        "stale": false,
+        "old": false,
+        "silent": false
+      }
+    ],
+    "blocked": [
+      {
+        "kind": "pr",
+        "key": "b100000000000008",
+        "group": "blocked",
+        "repo": "dashboard",
+        "owner": "example",
+        "number": 22,
+        "url": "https://github.com/example/dashboard/pull/22",
+        "since": 1739930000,
+        "draft": true,
+        "checks": "fail",
+        "reasons": [
+          "author"
+        ],
+        "title": "old draft",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 300,
+        "stale": true,
+        "old": true,
+        "silent": false
+      },
+      {
+        "kind": "pr",
+        "key": "b100000000000009",
+        "group": "blocked",
+        "repo": "dashboard",
+        "owner": "example",
+        "number": 23,
+        "url": "https://github.com/example/dashboard/pull/23",
+        "since": 1765504400,
+        "draft": false,
+        "checks": "fail",
+        "reasons": [
+          "author"
+        ],
+        "title": "fix the tests",
+        "places": [
+          {
+            "host": "laptop"
+          }
+        ],
+        "age_days": 4,
+        "stale": false,
+        "old": false,
+        "silent": false
+      }
+    ],
+    "look": [
+      {
+        "kind": "branch",
+        "key": "b10000000000000a",
+        "group": "look",
+        "repo": "scratch",
+        "branch": "feat/old",
+        "state": "diverged",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 3,
+        "since": 1761530000,
+        "location": "~/scratch",
+        "subject": "work on feat/old",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/scratch"
+          }
+        ],
+        "age_days": 50,
+        "stale": true,
+        "old": false,
+        "silent": false
+      },
+      {
+        "kind": "branch",
+        "key": "b10000000000000b",
+        "group": "look",
+        "repo": "scratch",
+        "branch": "feat/new",
+        "state": "diverged",
+        "sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "ahead": 2,
+        "behind": 1,
+        "since": 1765677200,
+        "location": "~/scratch",
+        "subject": "work on feat/new",
+        "places": [
+          {
+            "host": "laptop",
+            "location": "~/scratch"
+          }
+        ],
+        "age_days": 2,
+        "stale": false,
+        "old": false,
+        "silent": false
+      }
+    ],
+    "needs-work": [],
+    "ideas": [],
+    "later": [],
+    "done-ish": []
+  },
+  "not_shown": {
+    "ready": 0,
+    "blocked": 0,
+    "look": 0,
+    "working": 0,
+    "needs-you": 0,
+    "needs-work": 0,
+    "ideas": 0,
+    "later": 0,
+    "done-ish": 0,
+    "errors": 0
+  },
+  "hosts": [
+    {
+      "name": "laptop",
+      "received_at": 1765850000,
+      "scanned_at": 1765850000,
+      "silent": false,
+      "sources": {
+        "github": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "truncated": false
+        },
+        "repos": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "scanned": 1,
+          "total": 1,
+          "skipped": 0
+        },
+        "deploys": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null
+        },
+        "flagged": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null
+        },
+        "ledger": {
+          "state": "ok",
+          "last_ok": 1765850000,
+          "reason": null,
+          "counts": {
+            "working": 0,
+            "needs-you": 4,
+            "needs-work": 0,
+            "ideas": 0,
+            "later": 0,
+            "done-ish": 0
+          },
+          "stale_later": 0,
+          "bad_claims": 0
+        }
+      }
+    }
+  ],
+  "counts": {
+    "working": 0,
+    "needs-you": 4,
+    "ready": 13,
+    "blocked": 2,
+    "look": 2,
+    "needs-work": 0,
+    "ideas": 0,
+    "later": 0,
+    "done-ish": 0
+  },
+  "ledger_host": "laptop",
+  "next": [
+    {
+      "key": "b100000000000001",
+      "why": "overdue"
+    },
+    {
+      "key": "b100000000000002",
+      "why": "due-soon",
+      "days": 2
+    },
+    {
+      "key": "b100000000000005",
+      "why": "pr-ready"
+    },
+    {
+      "key": "b100000000000006",
+      "why": "not-deployed"
+    },
+    {
+      "key": "b100000000000008",
+      "why": "oldest"
+    }
+  ]
+}

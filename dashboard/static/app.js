@@ -66,6 +66,8 @@
     tasksCounts: document.getElementById('tasks-counts'),
     tasksScans: document.getElementById('tasks-scans'),
     tasksWarnings: document.getElementById('tasks-warnings'),
+    tasksNext: document.getElementById('tasks-next'),
+    tasksNextList: document.getElementById('tasks-next-list'),
     tasksGroups: document.getElementById('tasks-groups')
   };
 
@@ -122,6 +124,9 @@
     ahead: 'ahead', diverged: 'diverged', gone: 'upstream gone',
     'no-upstream': 'no upstream', detached: 'detached', 'no-remote': 'no remote'
   };
+  // Improvements I1/I2: at most this many git rows per repo before "N more in <repo>".
+  const TASKS_PER_REPO = 3;
+  const TASKS_STALE_DAYS = 14;
   const TASKS_SOURCE = {
     github: 'GitHub', repos: 'repos', deploys: 'deploys', flagged: 'flagged', ledger: 'ledger'
   };
@@ -1290,6 +1295,10 @@
     dom.tasksCounts.hidden = true;
     dom.tasksScans.hidden = true;
     dom.tasksWarnings.hidden = true;
+    if (dom.tasksNext) {
+      dom.tasksNext.hidden = true;
+      clearNode(dom.tasksNextList);
+    }
     clearNode(dom.tasksGroups);
   }
 
@@ -1543,13 +1552,76 @@
     return card;
   }
 
+  function tasksPlural(count, word) {
+    return count + ' ' + word + (count === 1 ? '' : 's');
+  }
+
+  // The repo a git row is capped under; ledger and repoless rows are never capped (I2).
+  function tasksCapRepo(row) {
+    return row.kind !== 'ledger' && typeof row.repo === 'string' && row.repo ? row.repo : null;
+  }
+
+  // Render `rows` in order, showing at most TASKS_PER_REPO git rows of each repo;
+  // the rest of a repo go behind one "N more in <repo>" fold placed right after
+  // that repo's last shown row. `list` is 'shown' or 'fold' (plan 4.2 step 2).
+  function appendCapped(container, rows, group, list) {
+    const hiddenByRepo = new Map();
+    const seen = new Map();
+    for (const row of rows) {
+      const repo = tasksCapRepo(row);
+      if (repo === null) {
+        continue;
+      }
+      const count = (seen.get(repo) || 0) + 1;
+      seen.set(repo, count);
+      if (count > TASKS_PER_REPO) {
+        if (!hiddenByRepo.has(repo)) {
+          hiddenByRepo.set(repo, []);
+        }
+        hiddenByRepo.get(repo).push(row);
+      }
+    }
+    seen.clear();
+    for (const row of rows) {
+      const repo = tasksCapRepo(row);
+      const count = repo === null ? 0 : (seen.get(repo) || 0) + 1;
+      if (repo !== null) {
+        seen.set(repo, count);
+      }
+      if (count > TASKS_PER_REPO) {
+        continue;
+      }
+      container.appendChild(renderTasksRow(row));
+      const hidden = repo === null ? null : hiddenByRepo.get(repo);
+      if (hidden && count === TASKS_PER_REPO) {
+        container.appendChild(tasksFold('cap:' + group + ':' + list + ':' + repo,
+          hidden.length + ' more in ' + repo, (body) => {
+            for (const extra of hidden) {
+              body.appendChild(renderTasksRow(extra));
+            }
+          }));
+      }
+    }
+  }
+
+  function tasksStaleLabel(board, rows) {
+    const days = isFiniteNum(board.stale_days) ? board.stale_days : TASKS_STALE_DAYS;
+    const ages = rows.map((row) => row.age_days).filter(isFiniteNum);
+    const oldest = ages.length ? ' (oldest ' + tasksPlural(Math.max(...ages), 'day') + ')' : '';
+    return rows.length + ' older than ' + days + ' days' + oldest;
+  }
+
   function renderTasksGroup(board, spec) {
     const names = spec.with ? [spec.id, spec.with] : [spec.id];
     const fresh = [];
+    const stale = [];
     const old = [];
     for (const name of names) {
       for (const row of tasksList(board, name)) {
-        if (tasksIsOld(row)) {
+        if (row.kind !== 'ledger' && row.stale === true) {
+          // Git rows fold by stale_days (I2); every old git row is also stale.
+          stale.push(row);
+        } else if (tasksIsOld(row)) {
           old.push(row);
         } else {
           fresh.push(row);
@@ -1557,15 +1629,18 @@
       }
     }
     const hidden = names.reduce((sum, name) => sum + tasksNotShown(board, name), 0);
-    if (fresh.length + old.length + hidden === 0) {
+    if (fresh.length + stale.length + old.length + hidden === 0) {
       return null;
     }
     const section = createEl('section', 'tasks-group');
     const count = names.reduce((sum, name) => sum + tasksCount(board, name), 0);
     section.appendChild(createEl('h3', 'tasks-group-heading', spec.label + ' ' + count));
     const rows = createEl('div', 'tasks-rows');
-    for (const row of fresh) {
-      rows.appendChild(renderTasksRow(row));
+    appendCapped(rows, fresh, spec.id, 'shown');
+    if (stale.length) {
+      rows.appendChild(tasksFold('fold:' + spec.id, tasksStaleLabel(board, stale), (body) => {
+        appendCapped(body, stale, spec.id, 'fold');
+      }));
     }
     if (old.length) {
       const word = old.length === 1 ? '1 old item' : old.length + ' old items';
@@ -1582,6 +1657,113 @@
     return section;
   }
 
+  function tasksNextName(row) {
+    if (typeof row.title === 'string' && row.title) {
+      return row.title;
+    }
+    if (typeof row.branch === 'string' && row.branch) {
+      return row.branch;
+    }
+    if (row.kind === 'pr' && isFiniteNum(row.number)) {
+      return 'PR #' + row.number;
+    }
+    return row.kind === 'ledger' ? 'ledger item' : (TASKS_KIND[row.kind] || 'item');
+  }
+
+  function tasksNextPlace(row) {
+    if (typeof row.repo === 'string' && row.repo) {
+      return row.repo;
+    }
+    return typeof row.project === 'string' && row.project ? row.project : '';
+  }
+
+  function tasksOldestState(row) {
+    if (row.kind === 'branch') {
+      return 'not pushed';
+    }
+    if (row.kind === 'deploy') {
+      return 'not deployed';
+    }
+    if (row.draft) {
+      return 'draft';
+    }
+    if (row.checks === 'fail' || row.checks === 'cancel') {
+      return 'checks failing';
+    }
+    if (row.checks === 'pass') {
+      return 'checks pass';
+    }
+    return row.checks === 'none' ? 'no checks' : 'checks pending';
+  }
+
+  // The reason words of plan 4.1, from the row's own fields and the entry's days.
+  function tasksNextWords(entry, row) {
+    const age = tasksAge(row);
+    switch (entry.why) {
+      case 'overdue':
+        return typeof row.due === 'string' && row.due ? 'overdue since ' + row.due : 'overdue';
+      case 'due-soon':
+        if (!isFiniteNum(entry.days)) {
+          return 'due soon';
+        }
+        return entry.days === 0 ? 'due today' : 'due in ' + tasksPlural(entry.days, 'day');
+      case 'pr-ready':
+        return (isFiniteNum(row.number) ? 'PR #' + row.number + ', ' : '') +
+          (row.checks === 'none' ? 'no checks' : 'checks pass');
+      case 'not-deployed':
+        return isFiniteNum(row.behind) ? tasksPlural(row.behind, 'commit') + ' not deployed' : 'not deployed';
+      case 'unpushed':
+        return (isFiniteNum(row.ahead) ? tasksPlural(row.ahead, 'commit') + ' not pushed, ' : 'not pushed, ') + age;
+      case 'waiting':
+        return 'waiting on you, ' + age;
+      case 'oldest':
+        return 'sitting ' + age + ' (' + tasksOldestState(row) + '): finish, close or ignore';
+      default:
+        return '';
+    }
+  }
+
+  function renderTasksNext(board) {
+    if (!dom.tasksNext) {
+      return;
+    }
+    clearNode(dom.tasksNextList);
+    const byKey = new Map();
+    const groups = board && board.groups && typeof board.groups === 'object' ? board.groups : {};
+    for (const name of Object.keys(groups)) {
+      for (const row of tasksList(board, name)) {
+        if (typeof row.key === 'string') {
+          byKey.set(row.key, row);
+        }
+      }
+    }
+    const entries = Array.isArray(board && board.next) ? board.next : [];
+    for (const entry of entries) {
+      const row = entry && typeof entry.key === 'string' ? byKey.get(entry.key) : null;
+      const words = row ? tasksNextWords(entry, row) : '';
+      if (!words) {
+        continue;
+      }
+      const item = createEl('li', 'tasks-next-item');
+      const name = tasksNextName(row);
+      if (row.kind === 'pr' && typeof row.url === 'string' && row.url.indexOf('https://github.com/') === 0) {
+        const link = createEl('a', 'tasks-link', name);
+        link.href = row.url;
+        link.rel = 'noreferrer';
+        item.appendChild(link);
+      } else {
+        item.appendChild(createEl('span', 'tasks-title', name));
+      }
+      const place = tasksNextPlace(row);
+      if (place) {
+        item.appendChild(createEl('span', 'tasks-next-place', place));
+      }
+      item.appendChild(createEl('span', 'tasks-next-why', words));
+      dom.tasksNextList.appendChild(item);
+    }
+    dom.tasksNext.hidden = dom.tasksNextList.childNodes.length === 0;
+  }
+
   function renderTasks(board) {
     if (!dom.tasksGroups) {
       return;
@@ -1590,6 +1772,7 @@
     dom.tasksForget.hidden = !readTasksKey();
     tasksHeader(board);
     tasksScanLine(board);
+    renderTasksNext(board);
     clearNode(dom.tasksGroups);
     let shown = 0;
     for (const spec of TASKS_GROUPS) {
