@@ -676,9 +676,9 @@ def actions_enabled(config):
     origin = config.get('public_origin')
     if not isinstance(origin, str):
         return False
-    label = r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
-    match = re.fullmatch(rf'https://{label}(?:\.{label})*(?::([0-9]{{1,5}}))?', origin)
-    return bool(match and 1 <= int(match[1] or 443) <= 65535)
+    label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    match = re.fullmatch(rf'https://{label}(?:\.{label})*(?::([1-9][0-9]{{0,4}}))?', origin)
+    return bool(match and match[1] != '443' and int(match[1] or 443) <= 65535)
 
 
 class InvalidActionNote(ValueError):

@@ -16,6 +16,9 @@ from dashboard.tests.test_waiting_server import READ_KEY, TOKEN, board_config, l
 from dashboard.tests.test_round1_install import install, sandbox
 
 ORIGIN = 'https://example.com:8790'
+INVALID_ORIGINS = ['https://Example.com:8790', ORIGIN + '/', 'https://example.com:443', ORIGIN + '/path',
+                   ORIGIN + '?a', 'http://example.com', 'https://user@example.com',
+                   'https://example.com:65536', 'https://example.com#x']
 ACTION, WORKER = 'synthetic-action', 'synthetic-worker'
 ITEM = '0' * 26
 PULL = '/api/waiting/actions'
@@ -96,6 +99,13 @@ def api(tmp_path, monkeypatch):
         thread.join()
         httpd.server_close()
     store.close()
+
+
+@pytest.mark.parametrize('origin', INVALID_ORIGINS)
+def test_noncanonical_origin_disables_actions(api, origin):
+    api.cfg['public_origin'] = origin
+    assert api.board()['can_act'] is False
+    assert api.post(origin=origin)[0] == 503
 
 
 @pytest.mark.parametrize('field', ['action_key_sha256', 'worker_token_sha256', 'action_host', 'public_origin'])
@@ -393,9 +403,9 @@ print('{"Self":{"DNSName":"example.com"}}')
         return install('server', '--enable-actions', '--action-host', 'other', '--public-origin', origin,
                        '--action-key-sha256', key, '--worker-token-sha256', worker)
 
-    for origin in [ORIGIN + '/', ORIGIN + '?a', 'http://example.com', 'https://user@example.com',
-                   'https://example.com:65536', 'https://example.com#x']:
-        assert enable(origin).returncode != 0
+    for origin in INVALID_ORIGINS:
+        result = enable(origin)
+        assert result.returncode != 0 and 'lowercase' in result.stderr
     for key in ('bad', digest(WORKER), digest(TOKEN), digest(READ_KEY)):
         assert enable(key=key).returncode != 0
     assert enable(worker='bad').returncode != 0

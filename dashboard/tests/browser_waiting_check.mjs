@@ -177,6 +177,12 @@ async function check(b, U) {
         s2.groups.find((g) => g.k === 'needs-you').vis > 5,
         'show all reveals more: ' + s2.groups.find((g) => g.k === 'needs-you').vis,
       );
+      await p.click('[data-role="show-fewer"]');
+      const visibleCards = p.locator('[data-group="needs-you"] [data-item]:visible');
+      ok((await visibleCards.count()) === 5, 'show fewer returns to five cards');
+      await p.reload({ waitUntil: 'load' });
+      await p.waitForTimeout(1000);
+      ok((await visibleCards.count()) === 5, 'show fewer persists across reload');
       // title click shows detail
       const card = p
         .locator('[data-group="needs-you"] [data-item]')
@@ -227,6 +233,40 @@ async function check(b, U) {
         );
     }
     await ctx.close();
+  }
+  {
+    const a = await open(1720, 1300);
+    const other = await a.context().newPage();
+    await other.goto(U, { waitUntil: 'load' });
+    await other.waitForSelector('[data-group="needs-you"]');
+    const later = a.locator('[data-group="needs-you"] [data-act="later"]').first();
+    const before = posts().length;
+    await later.click();
+    await other.waitForSelector('[data-role="undo"]', { timeout: 3000 });
+    await a.click('[data-role="undo"]');
+    await a.waitForTimeout(9000);
+    ok(posts().length === before, 'undo cancels in both tabs');
+    await later.click();
+    await other.waitForSelector('[data-role="undo"]', { timeout: 3000 });
+    await a.waitForTimeout(9000);
+    ok(posts().length === before + 1, 'two tabs send one POST total');
+    if (posts().length > before)
+      await a.request.get(U + '/api/waiting/actions/seen?id=' + posts()[before].body.id + '&state=failed');
+    await a.context().close();
+  }
+  {
+    const a = await open(1720, 1300);
+    const before = posts().length;
+    await a.locator('[data-group="needs-you"] [data-act="later"]').first().click();
+    await a.click('#tasks-forget');
+    await finishUndo(a);
+    ok(posts().length === before, 'forget keys cancels pending POST');
+    ok(!(await a.locator('[data-item]:visible, [data-role="title"]:visible').count()) &&
+      !(await a.locator('body').innerText()).includes(board.groups['needs-you'][0].title),
+      'forget keys keeps card text hidden');
+    ok(await a.evaluate(() => !Object.keys(JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending') || '{}')).length),
+      'forget keys clears pending storage');
+    await a.context().close();
   }
   // no action key -> no buttons
   {

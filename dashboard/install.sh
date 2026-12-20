@@ -191,7 +191,9 @@ if part == 'server':
             sys.dont_write_bytecode = True
             import usage_core
             if not cfg or not usage_core.actions_enabled({**cfg, **action_config}):
-                parser.error('need four distinct SHA256 hashes, an HTTPS origin without path and an allowed action host')
+                parser.error('need four distinct SHA256 hashes, an allowed action host and a canonical HTTPS origin '
+                             '(https://lowercase-host with optional non-default port, no :443, credentials, '
+                             'trailing slash, path, query or fragment)')
             cfg.update(action_config)
         copy_runtime(destination,server=True)
         if args.enable_actions:
