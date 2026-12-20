@@ -267,7 +267,7 @@ class Store:
             LEFT JOIN actions r ON r.rowid=(
                 SELECT MAX(x.rowid) FROM action_meta u JOIN actions x ON x.id=u.id
                 WHERE u.undo_id=a.id AND x.action='restore')
-            WHERE a.state='applied' AND a.done_at BETWEEN ? AND ?
+            WHERE a.state='applied' AND a.action!='restore' AND a.done_at BETWEEN ? AND ?
             ORDER BY a.done_at DESC, a.rowid DESC LIMIT 50""", (now-86400, now))
         history = []
         total = 0
@@ -278,7 +278,8 @@ class Store:
                 restore = dict(state=row['state'], result=row['result'])
             history.append(dict(id=row['id'], item_id=row['item_id'], action=row['action'],
                                 title=row['title'] or 'Task', done_at=row['done_at'],
-                                restorable=self._restorable(row), restore=restore))
+                                restorable=self._restorable(row) and row['state'] not in ('queued', 'applied'),
+                                restore=restore))
         return history, total - len(history)
 
     def waiting(self):

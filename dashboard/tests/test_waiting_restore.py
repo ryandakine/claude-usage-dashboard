@@ -113,12 +113,17 @@ def test_restore_race_and_history(api):
     assert [a['id'] for a in view['actions']] == [data['id']]
     change, = view['history']
     assert change == dict(id=data['id'], item_id=ITEM, title='a task', action='done',
-                          done_at=change['done_at'], restorable=True, restore=dict(state='queued', result=''))
+                          done_at=change['done_at'], restorable=False, restore=dict(state='queued', result=''))
     ack(api, row, 'failed', 'busy')
-    assert api.board()['history'][0]['restore'] == dict(state='failed', result='busy')
+    change, = api.board()['history']
+    assert change['restore'] == dict(state='failed', result='busy') and change['restorable'] is True
     retry = restore(data)
     assert api.post(retry)[0] == 200
     ack(api, retry)
+    # An applied Put back is a state of the row it undid, never a row of its own.
+    change, = api.board()['history']
+    assert change['id'] == data['id'] and change['restorable'] is False
+    assert change['restore'] == dict(state='applied', result='')
     assert api.post(restore(data))[0] == api.post(restore(retry))[0] == 409
     view = api.board()
     assert not view['actions']
