@@ -250,6 +250,14 @@ async function check(b, U) {
     await other.waitForSelector('[data-role="undo"]', { timeout: 3000 });
     await a.waitForTimeout(9000);
     ok(posts().length === before + 1, 'two tabs send one POST total');
+    // The sending tab clears its claim with the entry: no tab keeps an unsent tap behind.
+    for (const [name, tab] of [['sending', a], ['other', other]]) {
+      const left = await tab.evaluate(() =>
+        Object.values(JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending') || '{}')),
+      );
+      ok(left.every((e) => !e.body) && left.some((e) => e.sent), name + ' tab: tap marked sent, none left queued');
+    }
+    ok((await other.locator('[data-role="undo"]').count()) === 0, 'other tab: no undo left after the send');
     if (posts().length > before)
       await a.request.get(U + '/api/waiting/actions/seen?id=' + posts()[before].body.id + '&state=failed');
     await a.context().close();
