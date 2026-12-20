@@ -400,6 +400,9 @@ class Handler(server.Handler):
         # WAITING_ACTION_STATUS picks the answer: 200, 429 or 401 (plan test 24).
         # Only an accepted POST comes back in later GET /api/waiting answers.
         status = int(os.environ.get('WAITING_ACTION_STATUS', '200'))
+        status_file = os.environ.get('WAITING_ACTION_STATUS_FILE')
+        if status_file and Path(status_file).exists():
+            status = int(Path(status_file).read_text())
         record_action({'authorization': self.headers.get('Authorization', ''),
                        'content_type': self.headers.get('Content-Type', ''), 'body': sent,
                        'status': status, 'state': 'queued' if status == 200 else '',
@@ -408,6 +411,8 @@ class Handler(server.Handler):
             return self.reply(401, {'error': 'action key not accepted'})
         if status == 429:
             return self.reply(429, {'error': 'too many actions, try again shortly'})
+        if status != 200:
+            return self.reply(status, {'error': 'fixture'})
         return self.reply(200, {'ok': True, 'state': 'queued'})
 
 

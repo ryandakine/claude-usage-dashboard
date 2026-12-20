@@ -360,6 +360,10 @@ python3 dashboard/readout.py --help
 bash dashboard/install.sh --help
 ```
 
+Run the browser check from the repo root with `npm i --no-save playwright-core` then `node dashboard/tests/browser_waiting_check.mjs`.
+With an existing install, use `NODE_PATH=/path/to/node_modules python3 -m pytest dashboard/tests/test_waiting_page.py -q -s`.
+Set `CHROME_PATH` if Chrome is outside `/usr/bin/google-chrome`.
+
 Tests use synthetic fixture trees and OS-assigned loopback ports. The front-end
 security scan skips missing front-end files until the separate branch is merged.
 The hygiene scan includes tracked and pending dashboard source files.

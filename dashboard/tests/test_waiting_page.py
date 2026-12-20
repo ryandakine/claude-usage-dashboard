@@ -4,9 +4,15 @@ Synthetic data only. The helper writes it; this test checks the written file
 still has every row the browser check looks for.
 """
 import json
+import os
+import shutil
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from urllib.request import Request, urlopen
+
+import pytest
 
 from dashboard.tests import serve_waiting_page
 from dashboard.tests.serve_waiting_page import FIXTURES, LARGE, VARIANTS, board
@@ -171,3 +177,24 @@ def test_accepted_action_comes_back_and_can_be_flipped(monkeypatch, tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_browser_waiting(tmp_path):
+    if not shutil.which('node'):
+        pytest.skip('node is missing')
+    root = STATIC.parents[1]
+    resolve = subprocess.run(['node', '-e', "console.log(require.resolve('playwright-core'))"],
+                             cwd=root, capture_output=True, text=True)
+    if resolve.returncode:
+        pytest.skip('playwright-core is missing (install locally or set NODE_PATH)')
+    chrome = os.environ.get('CHROME_PATH', '/usr/bin/google-chrome')
+    if not shutil.which(chrome):
+        pytest.skip(f'browser binary missing at {chrome} (set CHROME_PATH)')
+    script = Path('dashboard/tests/browser_waiting_check.mjs')
+    if os.environ.get('NODE_PATH'):
+        # Static ES imports ignore NODE_PATH. Expose the resolved package beside a temporary copy.
+        modules = tmp_path / 'node_modules'
+        modules.mkdir()
+        (modules / 'playwright-core').symlink_to(Path(resolve.stdout.strip()).parent)
+        script = shutil.copy(root / script, tmp_path)
+    subprocess.run(['node', script], cwd=root, check=True, env=dict(os.environ, PYTHON=sys.executable))

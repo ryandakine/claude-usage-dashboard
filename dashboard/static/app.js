@@ -1383,6 +1383,7 @@
           continue;
         }
         if (entry && entry.body && entry.id) {
+          delete entry.sending; // A request in another page cannot still be in flight here.
           continue;
         }
         delete parsed[key];
@@ -1396,8 +1397,9 @@
   function rememberTasksPending() {
     try {
       window.localStorage.setItem(TASKS_PENDING_NAME, JSON.stringify(tasksPending));
+      return true;
     } catch (_err) {
-      // A full store must not stop the panel from drawing.
+      return false;
     }
   }
 
@@ -1918,7 +1920,10 @@
     const body = { id: tasksNewId(), item_id: row.id, action: act, note: note || '' };
     const now = Date.now();
     tasksPending[key] = { id: body.id, body: body, due: now + TASKS_UNDO_MS, at: now, tapped: now };
-    rememberTasksPending();
+    if (!rememberTasksPending()) {
+      delete tasksPending[key];
+      tasksNotice[row.id] = 'Could not save this tap: try again';
+    }
     return tasksPending[key];
   }
 
@@ -1980,15 +1985,15 @@
       slot.appendChild(createEl('p', 'tasks-result', 'Sent. Applies within 5 minutes.'));
       return;
     }
-    if (server && server.state === 'failed') {
+    if (tasksNotice[row.id]) {
+      slot.appendChild(createEl('p', 'tasks-result is-bad', tasksNotice[row.id]));
+    } else if (server && server.state === 'failed') {
       const message = typeof server.result === 'string' && server.result
         ? server.result
         : 'Not applied';
       slot.appendChild(createEl('p', 'tasks-result is-bad', message));
     } else if (server && server.state === 'expired') {
       slot.appendChild(createEl('p', 'tasks-result is-bad', 'Not applied: the rig did not check in'));
-    } else if (tasksNotice[row.id]) {
-      slot.appendChild(createEl('p', 'tasks-result is-bad', tasksNotice[row.id]));
     }
     if (canAct) {
       slot.appendChild(tasksButtons(row));
@@ -2115,16 +2120,38 @@
     }, wait);
   }
 
-  // The Undo window has closed: send every due action, keeping its id.
-  function tasksFlushPending() {
+  // Only a successful board fetch can retry an entry without an Undo deadline.
+  function tasksFlushPending(boardFetched = false) {
     const now = Date.now();
-    for (const entry of Object.values(tasksPending)) {
-      if (!entry || entry.sent === true || !entry.body) {
+    let changed = false;
+    for (const [key, entry] of Object.entries(tasksPending)) {
+      if (entry.sent || entry.sending || !entry.body) {
         continue;
       }
-      if (!isFiniteNum(entry.due) || entry.due <= now) {
-        tasksPostAction(entry);
+      if (isFiniteNum(entry.due)) {
+        if (entry.due > now) {
+          continue;
+        }
+        delete entry.due;
+        changed = true;
+        if (!rememberTasksPending()) {
+          tasksDropPending(key);
+          tasksNotice[entry.body.item_id] = 'Could not save this tap: try again';
+          continue;
+        }
+      } else if (!boardFetched) {
+        continue;
       }
+      if (now - entry.at >= TASKS_SENT_MAX_MS) {
+        tasksDropPending(key);
+        tasksNotice[entry.body.item_id] = 'Not sent: try again';
+        changed = true;
+        continue;
+      }
+      tasksPostAction(entry);
+    }
+    if (changed && tasksLastBoard) {
+      renderTasks(tasksLastBoard);
     }
   }
 
@@ -2444,10 +2471,10 @@
       if (resp.status === 401) {
         clearActionKey();
         tasksDropPending(entry.body.item_id + ':' + entry.body.action);
-        tasksMessage('Action key was not accepted and has been cleared. Enter it again.');
         if (tasksLastBoard) {
           renderTasks(tasksLastBoard);
         }
+        tasksMessage('Action key was not accepted and has been cleared. Enter it again.');
         return;
       }
       if (resp.status >= 400 && resp.status < 500) {
@@ -2542,8 +2569,8 @@
         throw new Error('Invalid JSON payload');
       }
       renderTasks(board);
+      tasksFlushPending(resp.status === 200);
       tasksArmUndo();
-      tasksFlushPending();
     } catch (_err) {
       // The panel only. Last rows stay, and the page-wide banner is untouched.
       tasksMessage('Waiting board unavailable');
