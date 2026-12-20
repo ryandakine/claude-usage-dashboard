@@ -18,8 +18,8 @@ except ImportError:
 MAX_HOSTS = 8
 RESPONSE_BUDGET = 1024 * 1024
 GROUP_ORDER = ('working', 'needs-you', 'ready', 'blocked', 'look',
-               'needs-work', 'ideas', 'later', 'done-ish')
-TEXT_FIELDS = ('title', 'subject', 'headline')
+               'needs-work', 'ideas', 'old', 'later', 'done-ish')
+TEXT_FIELDS = ('title', 'next', 'subject', 'headline')
 
 
 def dumps(payload):
@@ -217,6 +217,7 @@ def _trim(board, budget):
     groups = board['groups']
     order = sorted(((name, row) for name, rows in groups.items() for row in rows),
                    key=lambda pair: (_drop_first(pair[1]), pair[1].get('key') or ''))
+    size = core.trim_details((row for _, row in order), size, budget)
     for _name, row in order:
         if size <= budget:
             return board
@@ -366,14 +367,18 @@ def board_view(stored, now):
     rows.sort(key=lambda pair: (pair[0], source_of(pair[1])) in failed)
     merged, _ledger = merge_hosts(rows)
     silent_hosts = {host['name'] for host in hosts if host['silent']}
+    moved = dict.fromkeys(('needs-work', 'ideas', 'later'), 0)
     for item in merged:
+        if item['kind'] == 'ledger' and item.get('old_untouched') and item['group'] in moved:
+            moved[item['group']] += 1
+            item['group'] = 'old'
         reporting = [place['host'] for place in item.get('places') or []]
         _mark(item, stale_days, old_days, now, bool(reporting) and all(name in silent_hosts for name in reporting))
     merged.sort(key=_sort_key)
     groups = {name: [] for name in GROUP_ORDER}
     for item in merged:
         groups.setdefault(item.get('group'), []).append(item)
-    not_shown = {name: 0 for name in (*core.BOARD_GROUPS, 'errors')}
+    not_shown = {name: 0 for name in (*GROUP_ORDER, 'errors')}
     for payload in payloads:
         for name, count in (payload.get('not_shown') or {}).items():
             # Ledger rows come from one host only (W20), so only its counts do.
@@ -387,7 +392,7 @@ def board_view(stored, now):
         reported = ledger.get('counts') or {}
         for name in core.BOARD_LEDGER_GROUPS:
             if isinstance(reported.get(name), int):
-                counts[name] = reported[name]
+                counts[name] = max(len(groups[name]), reported[name] - moved.get(name, 0))
     view = {'generated_at': now, 'stale_days': stale_days, 'old_days': old_days,
             'groups': groups, 'not_shown': not_shown, 'hosts': hosts, 'counts': counts,
             'ledger_host': ledger_host}
@@ -395,13 +400,21 @@ def board_view(stored, now):
     return view
 
 
-def render(stored, now, budget=RESPONSE_BUDGET):
+def render(stored, now, budget=RESPONSE_BUDGET, *, can_act=False, actions=()):
     """The exact bytes GET /api/waiting sends, trimmed to `budget` (W11).
 
     `next` is ranked before the trim; a listed row the trim removed is
     dropped from it and not replaced (plan I1, 4.1).
     """
-    view = _trim(board_view(stored, now), budget)
+    view = board_view(stored, now)
+    view.update(can_act=can_act, actions=[])
+    remaining = 64 * 1024 - 2
+    for action in actions:
+        remaining -= len(dumps(action).encode()) + bool(view['actions'])
+        if remaining < 0:
+            break
+        view['actions'].append(action)
+    _trim(view, budget)
     present = {row.get('key') for rows in view['groups'].values() for row in rows}
     view['next'] = [entry for entry in view.get('next') or [] if entry['key'] in present]
     return dumps(view).encode()

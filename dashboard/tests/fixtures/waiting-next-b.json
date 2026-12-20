@@ -77,17 +77,19 @@
     "look": [],
     "needs-work": [],
     "ideas": [],
+    "old": [],
     "later": [],
     "done-ish": []
   },
   "not_shown": {
+    "working": 0,
+    "needs-you": 0,
     "ready": 0,
     "blocked": 0,
     "look": 0,
-    "working": 0,
-    "needs-you": 0,
     "needs-work": 0,
     "ideas": 0,
+    "old": 0,
     "later": 0,
     "done-ish": 0,
     "errors": 0
@@ -149,6 +151,7 @@
     "look": 0,
     "needs-work": 0,
     "ideas": 0,
+    "old": 0,
     "later": 0,
     "done-ish": 0
   },
@@ -166,5 +169,7 @@
       "key": "c100000000000003",
       "why": "waiting"
     }
-  ]
+  ],
+  "can_act": false,
+  "actions": []
 }

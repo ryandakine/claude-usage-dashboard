@@ -1135,14 +1135,21 @@ body.zone-stop .weekly-panel {
 
 .tasks-forget,
 .tasks-key-save,
-.tasks-fold-button {
+.tasks-fold-button,
+.tasks-group-toggle,
+.tasks-show-all,
+.tasks-title-button,
+.tasks-act,
+.tasks-undo {
   font: inherit;
+  font-size: 1rem;
   font-weight: 800;
   color: var(--text-primary);
   background-color: var(--panel-raised);
   border: 2px solid #8d86a8;
   border-radius: 10px;
-  padding: 6px 14px;
+  padding: 10px 14px;
+  min-height: 44px;
   cursor: pointer;
 }
 
@@ -1161,11 +1168,13 @@ body.zone-stop .weekly-panel {
 .tasks-key {
   font: inherit;
   font-family: var(--font-mono);
+  font-size: 1rem;
   color: var(--text-primary);
   background-color: var(--panel-inset);
   border: 2px solid #8d86a8;
   border-radius: 10px;
-  padding: 6px 12px;
+  padding: 8px 12px;
+  min-height: 44px;
   min-width: min(100%, 280px);
 }
 
@@ -1253,6 +1262,9 @@ body.zone-stop .weekly-panel {
 }
 
 .tasks-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: #9ae7ff;
   font-weight: 800;
   overflow-wrap: anywhere;
@@ -1262,6 +1274,12 @@ body.zone-stop .weekly-panel {
 .tasks-forget:focus-visible,
 .tasks-key-save:focus-visible,
 .tasks-fold-button:focus-visible,
+.tasks-group-toggle:focus-visible,
+.tasks-show-all:focus-visible,
+.tasks-title-button:focus-visible,
+.tasks-act:focus-visible,
+.tasks-undo:focus-visible,
+.tasks-reply-input:focus-visible,
 .tasks-key:focus-visible {
   outline: 3px solid #ffe066;
   outline-offset: 2px;
@@ -1361,6 +1379,118 @@ body.zone-stop .weekly-panel {
   margin: 0;
   padding-left: 22px;
   color: var(--text-secondary);
+}
+
+.tasks-group-toggle,
+.tasks-show-all {
+  text-align: left;
+  width: 100%;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+
+.tasks-title-button {
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 9px 0;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+
+.tasks-next-line {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.tasks-next-label {
+  font-weight: 800;
+  color: var(--text-secondary);
+}
+
+.tasks-detail {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  background-color: var(--panel-inset);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.tasks-working {
+  margin: 0;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.tasks-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tasks-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tasks-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tasks-act:disabled,
+.tasks-undo:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.tasks-reply-input {
+  font: inherit;
+  font-size: 1rem;
+  color: var(--text-primary);
+  background-color: var(--panel-inset);
+  border: 2px solid #8d86a8;
+  border-radius: 10px;
+  padding: 10px 12px;
+  min-height: 44px;
+  width: 100%;
+  resize: vertical;
+}
+
+.tasks-result {
+  margin: 0;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.tasks-result.is-bad {
+  color: var(--err-fg);
+}
+
+.tasks-board-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Phones: the action buttons stack full-width, one per row (U4). */
+@media (max-width: 599px) {
+  .tasks-buttons {
+    flex-direction: column;
+  }
+
+  .tasks-act,
+  .tasks-undo,
+  .tasks-key-save,
+  .tasks-key {
+    width: 100%;
+  }
 }
 
 /* Wide desktop, while other accounts are shown (the page script sets

@@ -668,7 +668,7 @@ def test_13_size(tmp_path):
         rows.append({'kind': 'branch', 'key': format(index, '016x'), 'group': group, 'repo': 'repo',
                      'branch': 'b' + str(index), 'state': 'ahead', 'sha': SHA, 'ahead': 1, 'behind': 0,
                      'subject': '雪' * 400, 'since': NOW - index, 'location': '~/repo'})
-    payload = w.assemble(config_obj(), rows, sources(), now=NOW)
+    payload = w.assemble(config_obj(), rows, sources(), now=NOW, budget=192 * 1024)
     assert len(w.dumps(payload).encode()) <= 192 * 1024
     for group in ('ready', 'blocked', 'look'):
         kept = sum(row.get('group') == group for row in payload['items'])
@@ -801,8 +801,9 @@ def ledger_config(tmp_path, document, **over):
         if mode == 'text':
             sys.stdout.write('not json')
             sys.exit(0)
+        if mode == 'legacy' and '--detail-clip' in sys.argv: sys.exit(2)
         if mode == 'big':
-            sys.stdout.write('x' * (1024 * 1024 + 10))
+            sys.stdout.write('x' * (16 * 1024 * 1024 + 10))
             sys.exit(0)
         json.dump(json.load(open(os.path.join(here, 'ledger.json'))), sys.stdout)
     ''')
@@ -832,7 +833,7 @@ def test_31_ledger_groups_and_budget(tmp_path):
     batch = [fresh] + [ledger_row(f'{index:026d}', 'later', '雪' * 120, stale=True)
                        for index in range(1000)]
     for count, drop in ((400, False), (1000, True)):
-        payload = w.assemble(config_obj(), [], sources(), now=NOW, ledger_rows=batch[:count])
+        payload = w.assemble(config_obj(), [], sources(), now=NOW, budget=192 * 1024, ledger_rows=batch[:count])
         assert len(w.dumps(payload).encode()) <= 192 * 1024
         kept = items(payload, 'ledger')
         assert len(kept) >= 20 and kept[0]['id'] == ULID
@@ -938,7 +939,7 @@ def test_35_ledger_env(tmp_path):
     seen = [json.loads(line) for line in record.read_text().splitlines()]
     assert seen
     for child in seen:
-        assert child['args'] == ['board', '--json', '--clip', '160'] and child['env']
+        assert child['args'] == ['board', '--json', '--clip', '160', '--detail-clip', '4000'] and child['env']
     env_rows = [row['env'] for row in seen if 'env' in row]
     for child in env_rows:
         assert 'SECRET' not in child and 'GH_TOKEN' not in child and 'GIT_DIR' not in child
@@ -1149,3 +1150,47 @@ def test_33_a_claim_from_a_capitalised_hostname_is_kept(tmp_path):
     row, = items(payload, 'ledger')
     assert row['claim'] is not None and row['claim']['host'] == 'desktop-example-1'
     assert payload['sources']['ledger']['bad_claims'] == 0
+
+
+def test_v2_18_extended_and_private(tmp_path):
+    row = dict(ledger_row(ULID, 'later', 'fallback'), title='short', next='n' * 170,
+               detail='first\n' + '😀' * 4000, has_title=True, old_untouched=True)
+    private = dict(row, id='0' * 26, tags=['private'])
+    for send in (True, False):
+        cfg, env = ledger_config(tmp_path, {'buckets': {'later': [row, private]}}, send_text=send)
+        code, body = run(tmp_path, cfg, env=env)
+        assert code == 0
+        card, hidden = items(body, 'ledger')
+        fields = {'title', 'detail', 'next'}
+        assert fields.isdisjoint(hidden)
+        if send:
+            assert card['title'] == 'short' and card['has_title'] and card['old_untouched']
+            assert card['next'] == 'n' * 160
+            assert card['detail'].startswith('first\n') and len(card['detail'].encode()) <= 12288
+        else:
+            assert fields.isdisjoint(card)
+
+
+def test_v2_18_fallback(tmp_path):
+    cfg, env = ledger_config(tmp_path, LEDGER)
+    record = tmp_path / 'bin' / 'record'
+    record.touch()
+    (record.parent / 'mode').write_text('legacy')
+    code, body = run(tmp_path, cfg, env=env)
+    old = ['board', '--json', '--clip', '160']
+    assert [json.loads(line)['args'] for line in record.read_text().splitlines()] == [
+        old + ['--detail-clip', '4000'], old]
+    assert code == 0 and items(body, 'ledger')
+    assert all({'next', 'detail', 'has_title', 'old_untouched'}.isdisjoint(r) for r in items(body, 'ledger'))
+
+
+def test_v2_18_cap(tmp_path):
+    batch = [dict(ledger_row(f'{i:026d}', 'later', 'task'), detail='雪' * (2000 + i * 10))
+             for i in range(150)]
+    cfg, env = ledger_config(tmp_path, {'buckets': {'later': batch}})
+    code, body = run(tmp_path, cfg, env=env)
+    cards = items(body, 'ledger')
+    assert code == 0 and len(cards) == len(batch)
+    assert 900 * 1024 < len(w.dumps(body).encode()) <= 1024**2
+    assert 'detail' in cards[0] and 'detail' not in cards[-1]
+    assert all(row['title'] == 'task' for row in cards)

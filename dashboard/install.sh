@@ -21,7 +21,21 @@ parser.add_argument('--dry-run', action='store_true', help='print all actions; c
 parser.add_argument('--server', help='collector HTTPS server URL')
 parser.add_argument('--host', action='append', help='collector host or server allowlisted host (repeat for server)')
 parser.add_argument('--port', type=int, default=8790, help='server HTTP and Tailscale HTTPS port (default: 8790)')
+parser.add_argument('--enable-actions', action='store_true', help='configure server actions or provision one worker')
+parser.add_argument('--action-key-sha256')
+parser.add_argument('--worker-token-sha256')
+parser.add_argument('--public-origin')
+parser.add_argument('--action-host')
 args = parser.parse_args(sys.argv[2:])
+action_config = dict(action_key_sha256=args.action_key_sha256, worker_token_sha256=args.worker_token_sha256,
+                     public_origin=args.public_origin, action_host=args.action_host)
+if args.enable_actions and (args.action or args.part == 'cinnamon'):
+    parser.error('--enable-actions requires a server or collector install')
+if args.enable_actions and args.part == 'server':
+    if not all(action_config.values()):
+        parser.error('supply --action-key-sha256, --worker-token-sha256, --public-origin and --action-host')
+elif any(v is not None for v in action_config.values()):
+    parser.error('action settings require server --enable-actions')
 if not 1 <= args.port <= 65535:
     parser.error('--port must be 1..65535')
 if args.part == 'collector' and not args.action and (not args.server or not args.host or len(args.host)!=1):
@@ -76,6 +90,9 @@ plans = {
         'gsettings remove only the claude-usage@ryandakine enabled-applets entry',
         'remove managed cinnamon applet symlink'],
 }
+if args.enable_actions:
+    plans[('server',False)].insert(0, 'validate action settings and update existing server config')
+    plans[('collector',False)].append('provision action-key and worker-token (0600); set worker_token_file in waiting.json')
 if args.dry_run:
     print('DRY RUN: '+part+(' uninstall' if args.action else ' install'))
     for action in plans[(part,bool(args.action))]:
@@ -118,9 +135,26 @@ def atomic_json(path, value, mode=0o600):
         if os.path.exists(temp): os.unlink(temp)
 
 
+def credential_hash(path):
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o777 != 0o600:
+            parser.error(f'{path.name} must be a regular 0600 file')
+        value = path.read_text().strip()
+        if len(value) != 64 or any(c not in '0123456789abcdef' for c in value):
+            parser.error(f'invalid existing {path.name}')
+    else:
+        value = secrets.token_hex(32)
+        with os.fdopen(fd, 'w') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(value + '\n')
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
 def copy_runtime(target, server=False):
     target.mkdir(parents=True,exist_ok=True)
-    for name in ('usage_core.py','collector.py','readout.py','accounts.py','waiting.py','waiting_nudge.py') + (('server.py','waiting_board.py','README.md') if server else ()):
+    for name in ('usage_core.py','collector.py','readout.py','accounts.py','waiting.py','waiting_nudge.py') + (('server.py','waiting_board.py','README.md') if server else ('waiting_actions.py',)):
         shutil.copyfile(source/name,target/name)
         (target/name).chmod(0o644)
     if server:
@@ -152,7 +186,16 @@ if part == 'server':
     else:
         if cfg is None and not args.host:
             parser.error('new server config requires --host NAME (repeat for each collector)')
+        if args.enable_actions:
+            sys.path.insert(0, str(source))
+            sys.dont_write_bytecode = True
+            import usage_core
+            if not cfg or not usage_core.actions_enabled({**cfg, **action_config}):
+                parser.error('need four distinct SHA256 hashes, an HTTPS origin without path and an allowed action host')
+            cfg.update(action_config)
         copy_runtime(destination,server=True)
+        if args.enable_actions:
+            atomic_json(config_path,cfg)
         if cfg is None:
             token=secrets.token_urlsafe(32)
             cfg=dict(port=port,thresholds=[70,90,93],stale_minutes=30,hosts=args.host,
@@ -188,6 +231,19 @@ elif part == 'collector':
         # stdin is supplied on fd 3 by the shell wrapper (Python source occupies fd 0).
         with os.fdopen(os.dup(3)) as stream: token=stream.readline().strip()
         if not token: parser.error('supply the ingest token on stdin')
+        waiting_path = config/'waiting.json'
+        if args.enable_actions:
+            sys.path.insert(0, str(source))
+            sys.dont_write_bytecode = True
+            import waiting
+            try:
+                raw = json.loads(waiting_path.read_text())
+                scan = waiting._parse_config(raw)
+            except (OSError, ValueError):
+                parser.error('configure waiting.json before enabling actions')
+            if (not scan['ledger'] or not os.path.isabs(scan['ledger']['command'])
+                    or scan['host'] != args.host[0] or scan['server'] != args.server.rstrip('/')):
+                parser.error('waiting.json needs an absolute ledger command and matching server and host')
         copy_runtime(user_code)
         config.mkdir(parents=True,exist_ok=True); config.chmod(0o700)
         config_path=config/'collector.json'
@@ -200,6 +256,15 @@ elif part == 'collector':
             os.fchmod(f.fileno(),0o600); f.write(token+'\n')
         os.replace(temp,token_path)
         atomic_json(config_path,cfg)
+        if args.enable_actions:
+            action_hash = credential_hash(config/'action-key')
+            worker_hash = credential_hash(config/'worker-token')
+            if len({action_hash, worker_hash, hashlib.sha256(token.encode()).hexdigest()}) != 3:
+                parser.error('action, worker and ingest credentials must differ')
+            raw['worker_token_file'] = str(config/'worker-token')
+            atomic_json(waiting_path,raw)
+            print('action_key_sha256=' + action_hash)
+            print('worker_token_sha256=' + worker_hash)
         user_units.mkdir(parents=True,exist_ok=True)
         for name in ('usage-collector.service','usage-collector.timer',
                      'usage-waiting.service','usage-waiting.timer',

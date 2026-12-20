@@ -89,7 +89,10 @@ def test_t24_waiting_key_stays_on_its_request():
     """The read key is a header on /api/waiting only, never part of a URL (W19)."""
     text=(DASH/'static/app.js').read_text()
     assert "headers: { 'Authorization': 'Bearer ' + key }" in text
-    assert text.count('Authorization') == 1
+    # The read key stays on GET /api/waiting. The one other header is the action
+    # key, a different credential, on POST /api/waiting/action only (plan U4).
+    assert text.count('Authorization') == 2
+    assert "'Authorization': 'Bearer ' + key" in text.split("'/api/waiting/action'", 1)[1].split('fetch(', 1)[0]
     assert 'api/waiting' in text
     for line in text.splitlines():
         if 'Authorization' in line or 'TASKS_KEY_NAME' in line or 'tasksKey' in line:

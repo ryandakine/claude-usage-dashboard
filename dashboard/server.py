@@ -34,8 +34,6 @@ class Store:
             raise ValueError('hosts must be a list')
         if not isinstance(config.get('token_sha256'), str) or not core.re.fullmatch('[0-9a-f]{64}',config['token_sha256']):
             raise ValueError('token_sha256 must be a SHA256 hex digest')
-        # A missing or malformed read key fails closed for GET /api/waiting only
-        # (W19); the rest of the server runs. Checked per request, not here.
         if type(self.config['stale_minutes']) not in (int,float) or not 0 < self.config['stale_minutes'] < 100000:
             raise ValueError('invalid stale_minutes')
         self.clock = clock; self.lock = threading.Lock()
@@ -49,6 +47,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS snapshots(host TEXT PRIMARY KEY, received_at REAL, payload_json TEXT);
                 CREATE TABLE IF NOT EXISTS meter_readings(ts REAL, host TEXT, pct_7d REAL, pct_5h REAL,
                     resets_at REAL, PRIMARY KEY(ts,host));
+                CREATE TABLE IF NOT EXISTS actions(
+                    id TEXT PRIMARY KEY, body_sha256 TEXT, item_id TEXT, lkind TEXT,
+                    action TEXT, note TEXT, created_at INT, state TEXT, result TEXT, done_at INT);
+                CREATE INDEX IF NOT EXISTS actions_created ON actions(created_at);
+                CREATE INDEX IF NOT EXISTS actions_state ON actions(state, created_at);
                 CREATE TABLE IF NOT EXISTS waiting(host TEXT PRIMARY KEY, received_at REAL, payload_json TEXT);
             ''')
 
@@ -156,21 +159,75 @@ class Store:
         """Store one host's board payload, keeping a failed source's last good items."""
         now = self.clock()
         with self.lock, self.db:
+            self._expire(int(now))
             row = self.db.execute('SELECT payload_json FROM waiting WHERE host=?', (payload['host'],)).fetchone()
             previous = json.loads(row['payload_json']) if row else None
             stored = board.merge_sources(previous, payload)
             self.db.execute('INSERT OR REPLACE INTO waiting VALUES (?,?,?)',
                             (payload['host'], now, json.dumps(stored, allow_nan=False)))
 
+    def _expire(self, now):
+        self.db.execute('DELETE FROM actions WHERE created_at < ?', (now - 90 * 86400,))
+        self.db.execute("""UPDATE actions SET state='expired', note='', done_at=created_at+86400
+                           WHERE state='queued' AND created_at < ?""", (now - 86400,))
+
+    def enqueue(self, data, digest):
+        now = int(self.clock())
+        with self.lock, self.db:
+            self._expire(now)
+            prior = self.db.execute('''SELECT body_sha256, id, item_id, action, state, result, created_at
+                                       FROM actions WHERE id=?''', (data['id'],)).fetchone()
+            if prior:
+                stored = dict(prior)
+                if stored.pop('body_sha256') != digest:
+                    return 409, {'error': 'Action ID already used with different data.'}
+                return 200, {'ok': True, **stored}
+            if self.db.execute('SELECT COUNT(*) FROM actions WHERE created_at > ?',
+                               (now - 600,)).fetchone()[0] >= 30:
+                return 429, {'error': 'Too many changes. Try again in a few minutes.'}
+            row = self.db.execute('SELECT payload_json FROM waiting WHERE host=?',
+                                  (self.config['action_host'],)).fetchone()
+            items = json.loads(row[0])['items'] if row else []
+            target = next((item for item in items if item['kind'] == 'ledger'
+                           and item['id'] == data['item_id']), None)
+            if not target:
+                return 404, {'error': 'Task unavailable. Refresh the board.'}
+            self.db.execute("""INSERT INTO actions VALUES (?,?,?,?,?,?,?,'queued','',NULL)""",
+                            (data['id'], digest, data['item_id'], target['lkind'], data['action'],
+                             data.get('note', ''), now))
+        return 200, {'ok': True, 'state': 'queued'}
+
+    def pull(self):
+        with self.lock, self.db:
+            self._expire(int(self.clock()))
+            return [dict(row) for row in self.db.execute("""
+                SELECT id, item_id, lkind, action, note FROM actions
+                WHERE state='queued' ORDER BY created_at, rowid LIMIT 10""")]
+
+    def ack(self, results):
+        now = int(self.clock())
+        with self.lock, self.db:
+            self._expire(now)
+            self.db.executemany("""UPDATE actions SET state=?, result=?, done_at=?, note=''
+                                   WHERE state='queued' AND id=?""",
+                                [(r['state'], r['result'], now, r['id']) for r in results])
+
     def waiting(self):
-        """The body of GET /api/waiting: at most 8 hosts, merged and trimmed to 1 MiB."""
         now = self.clock()
-        with self.lock:
+        with self.lock, self.db:
+            self._expire(int(now))
             rows = self.db.execute(
                 'SELECT received_at, payload_json FROM waiting ORDER BY received_at DESC LIMIT ?',
                 (board.MAX_HOSTS,)).fetchall()
+            actions = [dict(row) for row in self.db.execute('''
+                SELECT id, item_id, action, state, result, created_at FROM actions
+                WHERE rowid IN (
+                    SELECT MAX(rowid) FROM actions
+                    WHERE created_at >= :since OR (state='expired' AND done_at >= :since)
+                    GROUP BY item_id)
+                ORDER BY created_at DESC, rowid DESC''', {'since': int(now) - 86400})]
         stored = [(row['received_at'], json.loads(row['payload_json'])) for row in rows]
-        return board.render(stored, now)
+        return board.render(stored, now, can_act=core.actions_enabled(self.config), actions=actions)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -202,14 +259,13 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(digest, expected)
 
     def do_GET(self):
+        if self.path == '/api/waiting/actions':
+            return self._actions()
         if self.path == '/healthz':
             return self.reply(200, {'ok':True})
         if self.path == '/api/summary':
             return self.reply(200, self.server.store.summary())
         if self.path == '/api/waiting':
-            # Ledger text is personal, so this one endpoint checks a read key
-            # (W19). Anything else about the key fails closed with 503; a wrong
-            # or missing key is 401. No other endpoint looks at the header.
             configured = self.server.store.config.get('read_key_sha256')
             if not isinstance(configured, str) or not core.re.fullmatch('[0-9a-f]{64}', configured):
                 return self.reply(503, {'error': 'board not set up'})
@@ -235,12 +291,38 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         self.reply(404, {'error':'not found'})
 
-    def _read_body(self):
-        """The raw request body, or None when it was already refused.
+    def _actions(self):
+        store = self.server.store
+        if not core.actions_enabled(store.config):
+            return self.reply(503, {'error': 'Actions disabled.'})
+        browser = self.path == '/api/waiting/action'
+        key = 'action_key_sha256' if browser else 'worker_token_sha256'
+        if not self._bearer_matches(store.config[key]):
+            return self.reply(401, {'error': 'unauthorized'})
+        if self.command == 'GET':
+            return self.reply(200, {'actions': store.pull()})
+        if browser and (self.headers.get_all('Origin') != [store.config['public_origin']]
+                        or self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['same-origin'])):
+            return self.reply(403, {'error': 'Open the dashboard at its configured address.'})
+        try:
+            raw = self._read_body(2048 if browser else 32768)
+            if raw is None:
+                return
+            data = json.loads(raw.decode())
+            if browser:
+                core.validate_action(data)
+            else:
+                core.validate_ack(data)
+        except core.InvalidActionNote as error:
+            return self.reply(400, {'error': str(error)})
+        except (ValueError, TypeError, RecursionError, OverflowError, TimeoutError):
+            return self.reply(400, {'error': 'Invalid action data.'})
+        if browser:
+            return self.reply(*store.enqueue(data, hashlib.sha256(raw).hexdigest()))
+        store.ack(data['results'])
+        return self.reply(200, {'ok': True})
 
-        Raises ValueError on a malformed request. A body over 256 KiB is
-        answered here with 413.
-        """
+    def _read_body(self, limit):
         if self.headers.get_content_type() != 'application/json':
             self.reply(415, {'error': 'application/json required'})
             return None
@@ -249,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers['Content-Length'])
         if length < 0:
             raise ValueError('invalid length')
-        if length > 256 * 1024:
+        if length > limit:
             self.reply(413, {'error': 'body too large'})
             return None
         raw = self.rfile.read(length)
@@ -258,12 +340,14 @@ class Handler(BaseHTTPRequestHandler):
         return raw
 
     def do_POST(self):
+        if self.path in ('/api/waiting/action', '/api/waiting/actions/ack'):
+            return self._actions()
         if self.path not in ('/api/ingest', '/api/waiting/ingest'):
             return self.reply(404, {'error':'not found'})
         if not self._bearer_matches(self.server.store.config['token_sha256']):
             return self.reply(401, {'error':'unauthorized'})
         try:
-            raw = self._read_body()
+            raw = self._read_body(1024**2 if self.path == '/api/waiting/ingest' else 256 * 1024)
             if raw is None:
                 return
             payload = json.loads(raw)

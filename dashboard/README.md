@@ -40,7 +40,7 @@ Tailscale must already be installed, authenticated and able to serve HTTPS. Use
 the certificate-bearing DNS URL printed by the installer, including its port.
 Never use a numeric tailnet address, Funnel, a public tunnel or a LAN bind.
 `GET /healthz` returns `{"ok": true}`. Tailnet ACLs determine who can read the page
-and summaries; the bearer token protects writes only.
+and summaries. The task board uses separate bearer credentials.
 
 On each collector desktop, supply the shared token on stdin (for example, pipe it
 from your secret manager), then run:
@@ -175,6 +175,84 @@ collector with --dry-run".
 Upgrade the server before the collectors. A server accepts both the previous
 snapshot format and this one, so an old collector keeps reporting; a new
 collector sending to an old server is rejected.
+
+## Task board and optional actions
+
+Upgrade the server first with `sudo bash dashboard/install.sh server`. It keeps
+the existing config and accepts earlier scanner payloads. A plain reinstall
+preserves the current action settings. It never creates action credentials.
+
+Configure a separate read key for the board. Store its SHA256 digest as
+`read_key_sha256` in `/etc/usage-dashboard/config.json` and restart the service.
+Keep the raw key in a password manager. The existing `token_sha256` authenticates
+ingest. Hash the credential itself, excluding any trailing newline.
+
+On the collector that owns the ledger, set up
+`~/.config/usage-dashboard/waiting.json` with the same URL and host name as
+the collector. A minimal example follows.
+
+```json
+{
+  "server": "https://example.com:8790",
+  "host": "example",
+  "ledger": {"command": "~/bin/ledger"}
+}
+```
+
+Check the scanner with `python3 dashboard/waiting.py --dry-run`. This prints
+the board locally and skips all action requests. With `send_text` set to
+`false`, or for private items, the scanner omits titles, next steps, details
+and claim notes. Detail text is limited to 4,000 characters and 12 KiB.
+The scanner retries older ledgers without the detail flag on exit 2.
+
+### Enable one worker
+
+Run this on just the selected collector, supplying the existing ingest token
+on stdin. Adjust the redirection if you use a custom token file.
+
+```bash
+bash dashboard/install.sh collector --server https://example.com:8790 --host example --enable-actions < ~/.config/usage-dashboard/token
+systemctl --user enable --now usage-waiting.timer
+```
+
+The installer creates or reuses `action-key` and `worker-token` under
+`~/.config/usage-dashboard/` with mode 0600. It prints their hashes and adds
+`worker_token_file` to the scanner config. Enter the action key in the
+browser alongside the read key. Keep the worker token on this collector.
+The existing scanner service pulls before each live scan. Removing
+`worker_token_file` stops polling.
+
+On the server, use the two printed hashes in the corresponding shell variables.
+
+```bash
+sudo bash dashboard/install.sh server --enable-actions \
+  --action-key-sha256 "$action_key_sha256" --worker-token-sha256 "$worker_token_sha256" \
+  --public-origin https://example.com:8790 --action-host example
+```
+
+This writes `action_key_sha256`, `worker_token_sha256`, `public_origin` and
+`action_host` and restarts the service. All four credential hashes must be
+distinct lowercase SHA256 hex digests. The origin must exactly match the
+browser's HTTPS origin, including any nondefault port, with no path or
+trailing slash. The host must be in `hosts`. Remove `action_key_sha256` and
+restart to disable actions. Disabled action routes return 503.
+
+| Route | Bearer credential | Purpose |
+| --- | --- | --- |
+| `POST /api/waiting/ingest` | Ingest token | Replace one host's scan, up to 1 MiB |
+| `GET /api/waiting` | Read key | Read groups including `old`, `can_act` and recent action states without notes |
+| `POST /api/waiting/action` | Action key | Queue a same-origin request for a ledger item reported by the configured host |
+| `GET /api/waiting/actions` | Worker token | Pull the oldest ten queued actions |
+| `POST /api/waiting/actions/ack` | Worker token | Report applied or failed results |
+
+Send JSON with a canonical UUID `id`, full `item_id`, `action` and optional
+one-line `note` of up to 280 characters. Allowed actions are `yes`, `no`,
+`done`, `later`, `keep`, `file` and `reply`. A reply requires text. The limit
+is 2 KiB per request and 30 new requests per ten minutes. Retry with the same
+ID and identical body. A changed body returns 409. Acknowledgment or expiry
+after 24 hours clears the note. The board shows the latest action per item
+for 24 hours and keeps expiry notices visible for 24 hours after expiry.
+IDs are retained for 90 days.
 
 ## Daily task board nudge
 

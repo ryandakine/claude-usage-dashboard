@@ -121,11 +121,13 @@
       <section id="tasks-panel" class="panel tasks-panel" aria-labelledby="tasks-heading">
         <div class="panel-header">
           <h2 id="tasks-heading">Your tasks</h2>
-          <button type="button" id="tasks-forget" class="tasks-forget" hidden>Forget key</button>
+          <button type="button" id="tasks-forget" class="tasks-forget" hidden>Forget keys</button>
         </div>
         <form id="tasks-key-form" class="tasks-key-form" hidden>
           <label class="tasks-key-label" for="tasks-key">Read key</label>
           <input id="tasks-key" class="tasks-key" type="password" autocomplete="current-password" spellcheck="false">
+          <label class="tasks-key-label" for="tasks-action-key">Action key: lets this browser change tasks</label>
+          <input id="tasks-action-key" class="tasks-key" type="password" autocomplete="current-password" spellcheck="false">
           <button type="submit" class="tasks-key-save">Save key</button>
         </form>
         <section id="tasks-next" class="tasks-next" aria-labelledby="tasks-next-heading" hidden>
@@ -137,6 +139,7 @@
         <p id="tasks-scans" class="tasks-scans" hidden></p>
         <p id="tasks-warnings" class="tasks-warnings" hidden></p>
         <div id="tasks-groups" class="tasks-groups"></div>
+        <div id="tasks-board-details" class="tasks-board-details"></div>
       </section>
     </main>
   </div>

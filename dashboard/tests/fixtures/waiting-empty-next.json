@@ -57,17 +57,19 @@
         "silent": false
       }
     ],
+    "old": [],
     "later": [],
     "done-ish": []
   },
   "not_shown": {
+    "working": 0,
+    "needs-you": 0,
     "ready": 0,
     "blocked": 0,
     "look": 0,
-    "working": 0,
-    "needs-you": 0,
     "needs-work": 0,
     "ideas": 0,
+    "old": 0,
     "later": 0,
     "done-ish": 0,
     "errors": 0
@@ -129,9 +131,12 @@
     "look": 1,
     "needs-work": 0,
     "ideas": 1,
+    "old": 0,
     "later": 0,
     "done-ish": 0
   },
   "ledger_host": "laptop",
-  "next": []
+  "next": [],
+  "can_act": false,
+  "actions": []
 }

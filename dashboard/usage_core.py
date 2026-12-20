@@ -208,6 +208,17 @@ def _board_claim(claim, now):
         _board_text(claim['note'], 120, 480, allow_empty=True)
 
 
+def trim_details(rows, size, budget):
+    details = sorted((row for row in rows if 'detail' in row),
+                     key=lambda row: len(row['detail'].encode()), reverse=True)
+    for row in details:
+        if size <= budget:
+            break
+        value = json.dumps(row.pop('detail'), ensure_ascii=False)
+        size -= len(',"detail":') + len(value.encode())
+    return size
+
+
 def validate_board_item(item, now, send_text=True):
     """Reject one board item. `since` may be any time after 2005 and not after now.
 
@@ -303,7 +314,7 @@ def validate_board_item(item, now, send_text=True):
         if 'title' in item:
             _board_text(item['title'], 120, 480)
     else:
-        optional = {'title', 'project', 'due', 'claim'}
+        optional = {'title', 'project', 'due', 'claim', 'has_title', 'old_untouched', 'next', 'detail'}
         if set(item) - optional != {'kind', 'key', 'rank', 'group', 'id', 'lkind', 'since', 'overdue', 'stale'}:
             raise ValueError('invalid ledger item')
         if type(item['rank']) is not int or item['rank'] < 0:
@@ -317,6 +328,18 @@ def validate_board_item(item, now, send_text=True):
             raise ValueError('invalid ledger flags')
         if 'title' in item:
             _board_text(item['title'], 120, 480)
+        if not send_text and {'title', 'next', 'detail'}.intersection(item):
+            raise ValueError('text disabled')
+        for field in ('has_title', 'old_untouched'):
+            if field in item and type(item[field]) is not bool:
+                raise ValueError('invalid ledger flag')
+        if 'next' in item:
+            _board_text(item['next'], 160, 640, allow_empty=True)
+        if 'detail' in item:
+            detail = item['detail']
+            if (not isinstance(detail, str) or len(detail) > 4000 or len(detail.encode()) > 12288
+                    or '\x00' in detail):
+                raise ValueError('invalid detail')
         if 'project' in item and item['project'] is not None:
             if not isinstance(item['project'], str) or not PROJECT_RE.fullmatch(item['project']):
                 raise ValueError('invalid project')
@@ -632,3 +655,57 @@ def _account_card(host, entry, now):
             balance = dict(balance, used_pct=used)
         card['balance'] = balance
     return card
+
+
+ACTION_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+ACTIONS = ('done', 'yes', 'no', 'later', 'keep', 'file', 'reply')
+
+
+def actions_enabled(config):
+    hashes = [config.get(k) for k in ('token_sha256', 'read_key_sha256',
+                                     'action_key_sha256', 'worker_token_sha256')]
+    if not all(isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) for h in hashes):
+        return False
+    hosts = config.get('hosts')
+    if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
+        return False
+    host = config.get('action_host')
+    if (len(set(hashes)) != 4 or not isinstance(host, str) or not HOST_RE.fullmatch(host)
+            or host not in hosts):
+        return False
+    origin = config.get('public_origin')
+    if not isinstance(origin, str):
+        return False
+    label = r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+    match = re.fullmatch(rf'https://{label}(?:\.{label})*(?::([0-9]{{1,5}}))?', origin)
+    return bool(match and 1 <= int(match[1] or 443) <= 65535)
+
+
+class InvalidActionNote(ValueError):
+    pass
+
+
+def validate_action(data):
+    if not isinstance(data, dict) or set(data) - {'note'} != {'id', 'item_id', 'action'}:
+        raise ValueError('invalid action fields')
+    if (not isinstance(data['id'], str) or not ACTION_ID.fullmatch(data['id'])
+            or not isinstance(data['item_id'], str) or not ULID_RE.fullmatch(data['item_id'])
+            or data['action'] not in ACTIONS):
+        raise ValueError('invalid action')
+    note = data.get('note', '')
+    if (not isinstance(note, str) or len(note) > 280 or '\x00' in note
+            or (note and note.splitlines() != [note]) or (data['action'] == 'reply' and not note.strip())):
+        raise InvalidActionNote('Use one line of up to 280 characters. A reply needs text.')
+    note.encode()
+
+
+def validate_ack(data):
+    if (not isinstance(data, dict) or set(data) != {'results'} or not isinstance(data['results'], list)
+            or len(data['results']) > 10):
+        raise ValueError('invalid results')
+    for row in data['results']:
+        if (not isinstance(row, dict) or set(row) != {'id', 'state', 'result'}
+                or not isinstance(row['id'], str) or not ACTION_ID.fullmatch(row['id'])
+                or row['state'] not in ('applied', 'failed')):
+            raise ValueError('invalid result')
+        _board_text(row['result'], 200, 800, allow_empty=True)

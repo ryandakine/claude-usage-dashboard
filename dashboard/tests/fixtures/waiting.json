@@ -265,6 +265,7 @@
         "silent": false
       }
     ],
+    "old": [],
     "later": [
       {
         "kind": "ledger",
@@ -334,13 +335,14 @@
     ]
   },
   "not_shown": {
+    "working": 0,
+    "needs-you": 0,
     "ready": 0,
     "blocked": 0,
     "look": 0,
-    "working": 0,
-    "needs-you": 0,
     "needs-work": 0,
     "ideas": 0,
+    "old": 0,
     "later": 0,
     "done-ish": 0,
     "errors": 0
@@ -449,6 +451,7 @@
     "look": 2,
     "needs-work": 1,
     "ideas": 1,
+    "old": 0,
     "later": 2,
     "done-ish": 1
   },
@@ -466,5 +469,7 @@
       "key": "a10000000000000e",
       "why": "oldest"
     }
-  ]
+  ],
+  "can_act": false,
+  "actions": []
 }

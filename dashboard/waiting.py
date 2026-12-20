@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scan local git repos, GitHub and the owner's ledger for work waiting on him.
 
-Read-only: this program never pushes, merges, fetches or edits anything. It
+A configured worker applies queued ledger actions before a live scan. The scanner
 sends one payload per run through the collector's opener, which refuses any
 URL that is not HTTPS (loopback HTTP is allowed) and never follows a redirect.
 """
@@ -31,9 +31,10 @@ except ImportError:
 
 CALL_TIMEOUT_S = 10
 OUTPUT_CAP = 1024 * 1024
-HOST_BUDGET = 192 * 1024
+HOST_BUDGET = 1024 * 1024
+LEDGER_OUTPUT_CAP = 16 * HOST_BUDGET
 HALF = 2
-CONFIG_KEYS = {'server', 'token_file', 'host', 'roots', 'skip', 'github', 'deploys', 'flagged',
+CONFIG_KEYS = {'server', 'worker_token_file', 'token_file', 'host', 'roots', 'skip', 'github', 'deploys', 'flagged',
                'ignore', 'send_text', 'stale_days', 'old_days', 'interval_s', 'deadline_s', 'ledger'}
 ROOT_KEYS = {'path', 'depth'}
 DEPLOY_KEYS = {'name', 'checkout'}
@@ -163,6 +164,7 @@ class Runner:
             return None, 'missing'
         stop = min(self.deadline, time.monotonic() + limit)
         out = bytearray()
+        cap = LEDGER_OUTPUT_CAP if program == 'ledger' and '--detail-clip' in args else OUTPUT_CAP
         stderr_size = 0
         try:
             with selectors.DefaultSelector() as selector:
@@ -182,7 +184,7 @@ class Runner:
                             out.extend(chunk)
                         else:
                             stderr_size += len(chunk)
-                        if max(len(out), stderr_size) > OUTPUT_CAP:
+                        if len(out) > cap or stderr_size > OUTPUT_CAP:
                             _kill(proc)
                             return None, 'too-big'
             proc.wait(timeout=max(0, stop - time.monotonic()))
@@ -192,6 +194,8 @@ class Runner:
         finally:
             proc.stdout.close()
             proc.stderr.close()
+        if program == 'ledger' and proc.returncode == 2:
+            return None, 'exit-2'
         if proc.returncode != 0:
             return None, 'exit'
         return out.decode('utf-8', 'replace'), None
@@ -270,6 +274,7 @@ def _parse_config(raw):
                 raise ValueError('config')
             ledger = {'command': _expand(ledger['command'])}
         return {'server': server, 'token_file': _expand(raw.get('token_file', '~/.config/usage-dashboard/token')),
+                'worker_token_file': _expand(raw['worker_token_file']) if 'worker_token_file' in raw else None,
                 'host': host, 'roots': roots, 'skip': skip, 'github': bool(raw.get('github', False)),
                 'deploys': deploys, 'flagged': flagged, 'ignore': set(ignore),
                 'send_text': bool(raw.get('send_text', True)), 'stale_days': stale, 'old_days': old,
@@ -774,15 +779,16 @@ def scan_ledger(runner, command):
     if not path or not os.access(path, os.X_OK):
         return [], {'state': 'failed', 'reason': 'missing'}
     runner.programs['ledger'] = path
-    out, why = runner.run('ledger', ['board', '--json', '--clip', '160'])
+    args = ['board', '--json', '--clip', '160']
+    out, why = runner.run('ledger', args + ['--detail-clip', '4000'])
+    if why == 'exit-2':
+        out, why = runner.run('ledger', args)
     if why == 'timeout':
         return [], {'state': 'failed', 'reason': 'timeout'}
     if why == 'too-big':
         return [], {'state': 'failed', 'reason': 'too-big'}
     if why:
         return [], {'state': 'failed', 'reason': 'exit'}
-    if len((out or '').encode()) > OUTPUT_CAP:
-        return [], {'state': 'failed', 'reason': 'too-big'}
     try:
         document = json.loads(out or '')
     except ValueError:
@@ -814,9 +820,9 @@ def _ledger_items(document):
                 tags = row.get('tags', [])
                 if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
                     return invalid
-                if any(type(row.get(key, False)) is not bool for key in ('stale', 'overdue')):
+                if any(type(row.get(key, False)) is not bool for key in ('stale', 'overdue', 'has_title', 'old_untouched')):
                     return invalid
-                if any(key in row and not isinstance(row[key], str) for key in ('text', 'title', 'ts')):
+                if any(key in row and not isinstance(row[key], str) for key in ('text', 'title', 'ts', 'next', 'detail')):
                     return invalid
             own = row.get('bucket') if isinstance(row, dict) else None
             row_group = group if own is None or own == bucket else None
@@ -856,8 +862,20 @@ def _ledger_row(row, group, rank):
     item = {'kind': 'ledger', 'key': hashlib.sha256(('ledger:' + item_id).encode()).hexdigest()[:16],
             'rank': rank, 'group': group, 'id': item_id, 'lkind': lkind, 'since': int(since),
             'overdue': bool(row.get('overdue')), 'stale': bool(row.get('stale')),
-            'title': _clip(row.get('text') or row.get('title') or '', 120, 480),
+            'title': _clip(row.get('title') or row.get('text') or '', 120, 480),
             'project': project, 'due': due, 'claim': claim, '_private': private}
+    for key in ('has_title', 'old_untouched'):
+        if key in row:
+            item[key] = row[key]
+    if 'next' in row:
+        item['next'] = _clip(row['next'], 160, 640)
+    if 'detail' in row:
+        detail = row['detail'].encode('utf-8', 'replace').decode()
+        if len(detail) > 4000 or len(detail.encode()) > 12288:
+            marker = ' (cut: ask Claude for the rest)'
+            prefix = detail[:4000 - len(marker)].encode()[:12288 - len(marker)]
+            detail = prefix.decode('utf-8', 'ignore') + marker
+        item['detail'] = detail
     return item, claim_bad
 
 
@@ -944,7 +962,7 @@ def _present(item, send_text):
         row['claim'] = dict(row['claim'])
     private = item.get('_private')
     if not send_text or private:
-        for field in ('title', 'subject', 'headline'):
+        for field in ('title', 'next', 'detail', 'subject', 'headline'):
             row.pop(field, None)
         if isinstance(row.get('claim'), dict):
             row['claim'] = {k: v for k, v in row['claim'].items() if k != 'note'}
@@ -999,13 +1017,14 @@ def _trim(payload, budget):
     # Track exact byte deltas so trimming does not serialize the entire board
     # for every field. Keep original ledger order in the resulting payload.
     rows = sorted((row for row in payload['items'] if 'group' in row), key=_freshness)
+    size = core.trim_details(rows, size, budget)
     remaining = {}
     for row in rows:
         group = row['group']
         remaining[group] = remaining.get(group, 0) + 1
         if size > budget:
             before = len(dumps(row).encode())
-            for field in ('title', 'subject', 'headline'):
+            for field in ('title', 'next', 'detail', 'subject', 'headline'):
                 row.pop(field, None)
             if isinstance(row.get('claim'), dict):
                 row['claim'].pop('note', None)
@@ -1254,6 +1273,12 @@ def main(argv=None, now=None, env=None):
                 fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
+        if not args.dry_run and config['ledger'] and config['worker_token_file']:
+            if __package__:
+                from . import waiting_actions
+            else:
+                import waiting_actions
+            waiting_actions.apply(config, child_env(env))
         payload = scan(config, args.state_dir, now, env, persist=not args.dry_run)
         if args.dry_run:
             print(dumps(payload))

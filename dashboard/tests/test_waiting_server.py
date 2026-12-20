@@ -106,9 +106,9 @@ def test_18_host_not_allowed_is_403(running):
     assert ingest(port, payload(host='unlisted'))[0] == 403
 
 
-def test_18_body_over_256_kib_is_413(running):
+def test_18_body_over_one_mib_is_413(running):
     port, _store = running
-    assert request(port, '/api/waiting/ingest', raw=b'x' * (256 * 1024 + 1))[0] == 413
+    assert request(port, '/api/waiting/ingest', raw=b'x' * (1024 * 1024 + 1))[0] == 413
 
 
 def test_18_pr_url_must_match_owner_repo_and_number(running):
@@ -353,8 +353,6 @@ def test_at_most_eight_hosts_and_the_newest_win():
 # --- the response trim (W11) ---------------------------------------------------
 
 def test_response_is_trimmed_to_one_mebibyte():
-    # One host's ingest is capped at 256 KiB, so the merged response only
-    # outgrows 1 MiB when several hosts report. The trim is what keeps it under.
     from dashboard import waiting_board as board
     stored = []
     for index in range(8):
@@ -527,3 +525,29 @@ def test_a_config_error_keeps_an_off_ledger_off(running):
     broken = w._failed_payload(dict(config_obj(host='other')), 'config', NOW)
     assert ingest(port, broken)[0] == 200
     assert [row['title'] for row in rows(read(port)[1], 'ledger')] == ['real task']
+
+
+def test_v2_17_fields():
+    body = payload(items=[ledger('0' * 26, 'later', 0)])
+    core.validate_board(body, NOW)
+    card = body['items'][0]
+    card.update(has_title=True, old_untouched=False, next='x' * 160, detail='\n' + '雪' * 3999)
+    core.validate_board(body, NOW)
+    for key, value in [('detail', 'x' * 4001), ('detail', '😀' * 3073), ('detail', 1),
+                       ('next', 'x' * 161), ('has_title', 1), ('old_untouched', None), ('other', '')]:
+        with pytest.raises(ValueError):
+            core.validate_board(dict(body, items=[dict(card, **{key: value})]), NOW)
+
+
+def test_v2_20_old(store):
+    names = ['working', 'needs-you', 'needs-work', 'ideas', 'later', 'done-ish']
+    cards = [dict(ledger(str(i) * 26, name, i), old_untouched=True) for i, name in enumerate(names)]
+    body = payload(items=cards)
+    body['sources']['ledger']['counts'] = dict.fromkeys(names, 1)
+    store.ingest_waiting(body)
+    view = json.loads(store.waiting())
+    assert [r['id'] for r in view['groups']['old']] == [r['id'] for r in cards[2:5]]
+    assert view['counts']['old'] == 3 and view['not_shown']['old'] == 0
+    for name in names:
+        assert view['counts'][name] == len(view['groups'][name]) == int(name in names[:2] + names[-1:])
+    assert view['next'][0]['key'] == cards[1]['key']

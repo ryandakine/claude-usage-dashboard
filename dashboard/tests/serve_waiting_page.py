@@ -14,6 +14,7 @@ Prints the URL and keeps serving until interrupted. Set WAITING_STATUS to 401,
 import json
 import os
 from pathlib import Path
+from urllib.parse import parse_qs
 import sys
 import time
 
@@ -169,8 +170,101 @@ def empty_payloads():
     return [payload('laptop', items, good_ledger(items))]
 
 
+def large_board():
+    """A synthetic, action-enabled response for browser layout and interaction tests."""
+    groups = ['working', 'needs-you', 'ready', 'blocked', 'look', 'needs-work', 'ideas', 'later',
+              'done-ish', 'old']
+    rows = {name: [] for name in groups}
+    seq = [0]
+    alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+
+    def ulid(number):
+        chars = []
+        for _i in range(26):
+            chars.append(alphabet[number % 32])
+            number //= 32
+        return ''.join(reversed(chars))
+
+    def ledger(group, **fields):
+        seq[0] += 1
+        row = dict(kind='ledger', key='k%014d' % seq[0], group=group, rank=len(rows[group]),
+                   id=ulid(seq[0]), lkind='ask', since=NOW - 10 * DAY, overdue=False, stale=False,
+                   title='Item %d in %s' % (len(rows[group]) + 1, group), project='example-app',
+                   places=[{'host': 'laptop'}], age_days=10, old=False, silent=False,
+                   has_title=True, next='do step %d' % seq[0],
+                   detail='Full text of item %d.\nLine two of the detail.' % seq[0])
+        row.update(fields)
+        if row.get('detail', 1) is None:
+            del row['detail']
+        rows[group].append(row)
+
+    def git(group, **fields):
+        seq[0] += 1
+        row = dict(places=[{'host': 'laptop'}], silent=False, key='g%014d' % seq[0], group=group)
+        row.update(fields)
+        rows[group].append(row)
+
+    for i in range(30):
+        extra = {}
+        if i == 0:
+            extra = dict(title='<script>alert(1)</script> pay the invoice', overdue=True, due='2025-12-10')
+        elif i == 1:
+            extra = dict(has_title=False, title='clipped text of an untitled ask, shown as today')
+        elif i == 2:
+            extra = dict(detail=None)
+        elif i == 3:
+            extra = dict(lkind='commitment', title='commitment waiting on you')
+        elif i == 4:
+            extra = dict(claim={'host': 'laptop', 'session': 'cafebabe', 'since': NOW - 3600,
+                                'note': 'looking at it'})
+        ledger('needs-you', **extra)
+    for i in range(30):
+        git('ready', kind='pr', repo='dashboard', owner='example', number=100 + i,
+            url='https://github.com/example/dashboard/pull/%d' % (100 + i), since=NOW - (i + 2) * DAY,
+            draft=False, checks='pass', reasons=['author'], title='ready pr %d' % (i + 1),
+            age_days=i + 2, stale=False, old=False)
+    for i in range(70):
+        ledger('needs-work', lkind='commitment',
+               **(dict(has_title=False, title='clipped needs-work text') if i == 0 else {}))
+    for i in range(40):
+        ledger('ideas', title='IDEA: idea %d' % (i + 1))
+    for i in range(70):
+        ledger('later', **(dict(stale=True, since=NOW - 200 * DAY, age_days=200) if i < 5 else {}))
+    for i in range(120):
+        git('look', kind='branch', repo='scratch', branch='feat/look-%d' % i, state='diverged',
+            sha='c' * 40, ahead=2, behind=1, since=NOW - (i + 1) * DAY, location='~/scratch',
+            subject='look at feat %d' % i, age_days=i + 1, stale=i > 100, old=i > 110)
+    for i in range(8):
+        ledger('old', lkind='commitment', old_untouched=True, since=NOW - 90 * DAY, age_days=90,
+               title='old item %d' % (i + 1), **(dict(detail=None) if i == 0 else {}))
+    for i in range(4):
+        ledger('working', lkind='commitment', title='working item %d' % (i + 1),
+               claim={'host': 'laptop', 'session': 's%07d' % i, 'since': NOW - (i + 1) * 3600,
+                      'note': 'working note %d' % i})
+    git('blocked', kind='pr', repo='dashboard', owner='example', number=9,
+        url='https://github.com/example/dashboard/pull/9', since=NOW - 20 * DAY, draft=True,
+        checks='fail', reasons=['author'], title='draft notes', age_days=20, stale=False, old=False)
+    ledger('done-ish', title='probably done item')
+
+    ledger_groups = ('working', 'needs-you', 'needs-work', 'ideas', 'later', 'done-ish')
+    return {
+        'generated_at': NOW, 'stale_days': 14, 'old_days': 120, 'groups': rows,
+        'not_shown': {name: 0 for name in (*groups, 'errors')},
+        'hosts': [{'name': 'laptop', 'received_at': NOW, 'scanned_at': NOW, 'silent': False,
+                   'sources': {'github': source(), 'repos': source(scanned=1, total=1, skipped=0),
+                               'deploys': source(), 'flagged': source(),
+                               'ledger': source(counts={name: len(rows[name]) for name in ledger_groups},
+                                                stale_later=5, bad_claims=0)}}],
+        'counts': {name: len(rows[name]) for name in groups}, 'ledger_host': 'laptop',
+        'next': [{'key': rows['needs-you'][0]['key'], 'why': 'overdue'}],
+        'can_act': True, 'actions': [],
+    }
+
+
 VARIANTS = {'waiting.json': payloads, 'waiting-next.json': next_payloads,
             'waiting-next-b.json': quiet_payloads, 'waiting-empty-next.json': empty_payloads}
+
+LARGE = {'waiting-large.json': large_board}
 
 
 def board(build=payloads):
@@ -179,9 +273,14 @@ def board(build=payloads):
     Every payload goes through the server's own validator and projection, so
     the page is checked against what production sends, not a hand-made copy.
     The server's local date decides due-soon days, so the fixture is built in UTC.
+
+    A builder that returns a finished body (it has `groups`) is used as-is.
     """
+    built = build()
+    if isinstance(built, dict):
+        return built
     stored = []
-    for body in build():
+    for body in built:
         core.validate_board(body, NOW)
         stored.append((NOW, body))
     zone = os.environ.get('TZ')
@@ -198,7 +297,66 @@ def board(build=payloads):
 
 
 def write_fixture(path):
-    path.write_text(json.dumps(board(VARIANTS.get(path.name, payloads)), indent=2) + '\n')
+    build = LARGE.get(path.name) or VARIANTS.get(path.name, payloads)
+    path.write_text(json.dumps(board(build), indent=2) + '\n')
+
+
+ACTION_LOG = Path(os.environ.get('WAITING_ACTION_LOG',
+                                 str(Path(os.environ.get('TMPDIR', '/tmp')) / 'waiting-actions.jsonl')))
+
+
+def record_action(entry):
+    """Append one received action POST, so a browser check can read it back."""
+    with ACTION_LOG.open('a') as handle:
+        handle.write(json.dumps(entry) + '\n')
+
+
+def read_action_log():
+    if not ACTION_LOG.exists():
+        return []
+    return [json.loads(line) for line in ACTION_LOG.read_text().splitlines() if line]
+
+
+def accepted_actions():
+    """The POSTs this process accepted, oldest first, as GET /api/waiting rows.
+
+    A browser test flips one with ?state=applied|failed|expired on
+    /api/waiting/actions/seen (or WAITING_ACTION_STATE for every one of them).
+    """
+    override = os.environ.get('WAITING_ACTION_STATE', '')
+    rows = []
+    for entry in read_action_log():
+        if entry.get('status', 200) != 200:
+            continue
+        body = entry.get('body') if isinstance(entry.get('body'), dict) else {}
+        state = entry.get('state') or override or 'queued'
+        if state not in ('queued', 'applied', 'failed', 'expired'):
+            state = 'queued'
+        row = {'id': body.get('id', ''), 'item_id': body.get('item_id', ''),
+               'action': body.get('action', ''), 'state': state, 'result': entry.get('result', ''),
+               'created_at': entry.get('at', NOW)}
+        if state == 'failed' and not row['result']:
+            row['result'] = 'the ledger refused it'
+        rows.append(row)
+    return rows
+
+
+def set_action_state(action_id, state, result):
+    """Rewrite one recorded POST's state. Returns False when nothing matches."""
+    if state not in ('queued', 'applied', 'failed', 'expired'):
+        return False
+    rows = read_action_log()
+    found = False
+    for entry in rows:
+        body = entry.get('body') if isinstance(entry.get('body'), dict) else {}
+        if body.get('id') == action_id:
+            entry['state'] = state
+            if result:
+                entry['result'] = result
+            found = True
+    if found:
+        ACTION_LOG.write_text(''.join(json.dumps(entry) + '\n' for entry in rows))
+    return found
 
 
 class Handler(server.Handler):
@@ -208,16 +366,54 @@ class Handler(server.Handler):
             if status != 200:
                 return self.reply(status, {'error': 'fixture'})
             body = json.loads(self.server.waiting_fixture.read_text())
+            recorded = accepted_actions()
+            if recorded:
+                # An accepted POST comes back as a queued row until a test flips it.
+                by_item = {row['item_id']: row for row in body.get('actions', []) if isinstance(row, dict)}
+                for row in recorded:
+                    by_item[row['item_id']] = row
+                body['actions'] = list(by_item.values())
             return self.reply(200, body)
+        if self.path.split('?', 1)[0] == '/api/waiting/actions/seen':
+            # What the browser posted, oldest first. Synthetic test only.
+            # ?id=<action id>&state=applied|failed|expired flips that one first,
+            # so a browser test can then see each state on GET /api/waiting.
+            query = self.path.split('?', 1)[1] if '?' in self.path else ''
+            wanted = {key: values[-1] for key, values in parse_qs(query).items()}
+            if wanted.get('state'):
+                set_action_state(wanted.get('id', ''), wanted['state'], wanted.get('result', ''))
+            return self.reply(200, {'actions': read_action_log()})
         if self.path == '/api/summary':
             body = json.loads((FIXTURES / 'summary-accounts.json').read_text())
             return self.reply(200, body)
         return super().do_GET()
 
+    def do_POST(self):
+        if self.path != '/api/waiting/action':
+            return self.reply(404, {'error': 'not found'})
+        length = int(self.headers.get('Content-Length', '0') or '0')
+        raw = self.rfile.read(length).decode('utf-8', 'replace') if length else ''
+        try:
+            sent = json.loads(raw) if raw else {}
+        except ValueError:
+            sent = {'_raw': raw}
+        # WAITING_ACTION_STATUS picks the answer: 200, 429 or 401 (plan test 24).
+        # Only an accepted POST comes back in later GET /api/waiting answers.
+        status = int(os.environ.get('WAITING_ACTION_STATUS', '200'))
+        record_action({'authorization': self.headers.get('Authorization', ''),
+                       'content_type': self.headers.get('Content-Type', ''), 'body': sent,
+                       'status': status, 'state': 'queued' if status == 200 else '',
+                       'at': int(time.time())})
+        if status == 401:
+            return self.reply(401, {'error': 'action key not accepted'})
+        if status == 429:
+            return self.reply(429, {'error': 'too many actions, try again shortly'})
+        return self.reply(200, {'ok': True, 'state': 'queued'})
+
 
 def main():
     fixture = Path(os.environ.get('WAITING_FIXTURE', FIXTURES / 'waiting.json'))
-    if not fixture.exists():
+    if not fixture.exists() or fixture.stat().st_size == 0:
         write_fixture(fixture)
     store = server.Store(
         Path(os.environ.get('TMPDIR', '/tmp')) / 'waiting-page.db',

@@ -64,7 +64,7 @@ def test_f11_collector_reinstall(sandbox):
         # The task-board scanner unit runs waiting.py from the same folder (plan section 6, step 2).
         installed=sandbox/'.local/share/usage-dashboard'
         assert {p.name for p in installed.glob('*.py')}=={'usage_core.py','collector.py','readout.py','accounts.py','waiting.py',
-                                                         'waiting_nudge.py'}
+                                                         'waiting_nudge.py','waiting_actions.py'}
 
 
 LAYOUT=['panel1:right:0:systray@cinnamon.org:3','panel1:right:1:xapp-status@cinnamon.org:4',

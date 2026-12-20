@@ -62,6 +62,8 @@
     tasksForget: document.getElementById('tasks-forget'),
     tasksKeyForm: document.getElementById('tasks-key-form'),
     tasksKey: document.getElementById('tasks-key'),
+    tasksActionKey: document.getElementById('tasks-action-key'),
+    tasksBoardDetails: document.getElementById('tasks-board-details'),
     tasksStatus: document.getElementById('tasks-status'),
     tasksCounts: document.getElementById('tasks-counts'),
     tasksScans: document.getElementById('tasks-scans'),
@@ -105,7 +107,37 @@
   // The board has its own clock, its own failure and its own key. None of
   // these may change the Claude panels or the page-wide unreachable banner.
   const TASKS_KEY_NAME = 'usage-dashboard-waiting-key';
+  const TASKS_ACTION_KEY_NAME = 'usage-dashboard-action-key';
+  const TASKS_PENDING_NAME = 'usage-dashboard-waiting-pending';
   const TASKS_OPEN_NAME = 'usage-dashboard-waiting-open';
+  // "Waiting on you" shows this many cards before "Show all N" (plan U1).
+  const TASKS_NEEDS_YOU_SHOWN = 5;
+  // A tap shows "Queued" for this long; Undo in that window sends nothing (U4).
+  const TASKS_UNDO_MS = 8000;
+  // A second tap inside this window is the same tap landing on Undo. Ignore it.
+  const TASKS_UNDO_ARM_MS = 600;
+  // A "sent" record older than this is dropped even if the server never reports it.
+  const TASKS_SENT_MAX_MS = 24 * 60 * 60 * 1000;
+  const TASKS_NOTE_MAX = 280;
+  // Buttons only in these two groups, and only these actions (U4).
+  const TASKS_ACTIONS = {
+    'needs-you': [
+      { act: 'yes', label: 'Yes' }, { act: 'no', label: 'No' }, { act: 'done', label: 'Done' },
+      { act: 'later', label: 'Later' }, { act: 'reply', label: 'Reply…' }
+    ],
+    'old': [
+      { act: 'keep', label: 'Keep' }, { act: 'file', label: 'File' }, { act: 'done', label: 'Done' }
+    ]
+  };
+  const TASKS_RESULT_TEXT = {
+    done: 'Marked done',
+    yes: 'Answered yes: a Claude will pick it up',
+    no: 'Answered no',
+    later: 'Moved to Later',
+    keep: 'Kept: asks again in 60 days',
+    file: 'Filed',
+    reply: 'Answer sent'
+  };
   const TASKS_GROUPS = [
     { id: 'working', label: 'Working on it' },
     { id: 'needs-you', label: 'Waiting on you', with: 'ready' },
@@ -114,6 +146,7 @@
     { id: 'needs-work', label: 'Needs work' },
     { id: 'ideas', label: 'Ideas and improvements' },
     { id: 'later', label: 'Later' },
+    { id: 'old', label: 'Old: keep or file?' },
     { id: 'done-ish', label: 'Probably done' }
   ];
   const TASKS_KIND = {
@@ -130,9 +163,19 @@
   const TASKS_SOURCE = {
     github: 'GitHub', repos: 'repos', deploys: 'deploys', flagged: 'flagged', ledger: 'ledger'
   };
+  let tasksLastBoard = null;
   let tasksInFlight = false;
   let tasksStopped = false;
   let tasksOpen = loadTasksOpen();
+  // One entry per card+action: {id, body, due} while the 8 s Undo window is
+  // open, {id, body} once the POST is due. Saved to localStorage before any
+  // request, so a reload retries the same id (U4). A "sent" entry
+  // ({id, item, action, at}) stays after a 200 until the server reports a row
+  // for that id whose state is not queued, or for 24 h.
+  let tasksPending = loadTasksPending();
+  let tasksUndoTimer = null;
+  // A 4xx message kept on its card until the next tap replaces it (U4).
+  const tasksNotice = {};
 
   function clearNode(node) {
     while (node.firstChild) {
@@ -1305,6 +1348,59 @@
     }
   }
 
+  function readActionKey() {
+    try {
+      const value = window.localStorage.getItem(TASKS_ACTION_KEY_NAME);
+      return typeof value === 'string' && value ? value : '';
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  function storeActionKey(value) {
+    window.localStorage.setItem(TASKS_ACTION_KEY_NAME, value);
+  }
+
+  function clearActionKey() {
+    try {
+      window.localStorage.removeItem(TASKS_ACTION_KEY_NAME);
+    } catch (_err) {
+      // The buttons simply stay hidden until a key is saved again.
+    }
+  }
+
+  function loadTasksPending() {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem(TASKS_PENDING_NAME) || '{}');
+      if (!parsed || typeof parsed !== 'object') {
+        return {};
+      }
+      const now = Date.now();
+      for (const key of Object.keys(parsed)) {
+        const entry = parsed[key];
+        // A "sent" record no older than 24 h; anything else is dropped.
+        if (entry && entry.sent === true && isFiniteNum(entry.at) && now - entry.at < TASKS_SENT_MAX_MS) {
+          continue;
+        }
+        if (entry && entry.body && entry.id) {
+          continue;
+        }
+        delete parsed[key];
+      }
+      return parsed;
+    } catch (_err) {
+      return {};
+    }
+  }
+
+  function rememberTasksPending() {
+    try {
+      window.localStorage.setItem(TASKS_PENDING_NAME, JSON.stringify(tasksPending));
+    } catch (_err) {
+      // A full store must not stop the panel from drawing.
+    }
+  }
+
   function tasksMessage(text) {
     dom.tasksStatus.hidden = false;
     dom.tasksStatus.textContent = text;
@@ -1313,7 +1409,7 @@
   function showTasksKeyForm(message) {
     tasksMessage(message);
     dom.tasksKeyForm.hidden = false;
-    dom.tasksForget.hidden = true;
+    dom.tasksForget.hidden = !(readTasksKey() || readActionKey());
     dom.tasksCounts.hidden = true;
     dom.tasksScans.hidden = true;
     dom.tasksWarnings.hidden = true;
@@ -1371,9 +1467,10 @@
       'Needs work ' + tasksCount(board, 'needs-work'),
       'Ideas ' + tasksCount(board, 'ideas'),
       'Later ' + tasksCount(board, 'later') + (laterOld ? ' (' + laterOld + ' old)' : ''),
+      'Old ' + tasksCount(board, 'old'),
       'Probably done ' + tasksCount(board, 'done-ish')
     ];
-    dom.tasksCounts.hidden = false;
+    dom.tasksCounts.hidden = true;
     dom.tasksCounts.textContent = parts.join(' · ');
     dom.tasksStatus.hidden = false;
     dom.tasksStatus.textContent =
@@ -1411,7 +1508,7 @@
         }
       }
     }
-    dom.tasksScans.hidden = bits.length === 0;
+    dom.tasksScans.hidden = true;
     dom.tasksScans.textContent = bits.join(' · ');
     dom.tasksWarnings.hidden = warnings.length === 0;
     dom.tasksWarnings.textContent = warnings.join(' · ');
@@ -1462,23 +1559,165 @@
     return block;
   }
 
+  // A live claim is an object carrying a host, a session or a note. Anything
+  // else (absent, null) is unclaimed, so an old server answer still works.
+  function tasksHasClaim(row) {
+    return !!(row.claim && typeof row.claim === 'object');
+  }
+
+  // "A Claude conversation is working on this · 4 h" — hours only, no host (U3).
+  function tasksClaimAge(claim) {
+    if (!isFiniteNum(claim.since)) {
+      return 'unknown time';
+    }
+    const hours = Math.max(0, Math.floor((Date.now() / 1000 - claim.since) / 3600));
+    return hours === 1 ? '1 h' : hours + ' h';
+  }
+
+  // Host, place, session and claim note: hidden until "details" is opened (U3).
+  function tasksNoise(row) {
+    const bits = [];
+    const where = tasksWhere(row);
+    if (where) {
+      bits.push(where);
+    }
+    if (row.kind === 'branch' || row.kind === 'repo') {
+      const state = TASKS_STATE[row.state] || '';
+      const counts = [];
+      if (isFiniteNum(row.ahead) && row.ahead > 0) {
+        counts.push(row.ahead + ' ahead');
+      }
+      if (isFiniteNum(row.behind) && row.behind > 0) {
+        counts.push(row.behind + ' behind');
+      }
+      const detail = [state, counts.join(', ')].filter((part) => part).join(', ');
+      if (detail) {
+        bits.push(detail);
+      }
+      if (row.counts_differ) {
+        bits.push('counts differ by folder');
+      }
+    }
+    if (row.kind === 'deploy' && isFiniteNum(row.behind)) {
+      bits.push(row.behind + ' commits merged, not deployed');
+    }
+    if (row.kind === 'pr') {
+      const reasons = Array.isArray(row.reasons) ? row.reasons.filter((reason) => typeof reason === 'string') : [];
+      const pr = [];
+      if (row.draft) {
+        pr.push('draft');
+      }
+      if (typeof row.checks === 'string' && row.checks) {
+        pr.push('checks ' + row.checks);
+      }
+      if (reasons.length) {
+        pr.push(reasons.join(', '));
+      }
+      if (pr.length) {
+        bits.push(pr.join(' · '));
+      }
+    }
+    if (tasksHasClaim(row)) {
+      const session = typeof row.claim.session === 'string' && row.claim.session ? row.claim.session : 'no session';
+      const age = isFiniteNum(row.claim.since)
+        ? formatAge(Math.max(0, (Date.now() / 1000) - row.claim.since))
+        : 'unknown time';
+      bits.push((row.claim.host || 'unknown host') + ' · ' + session + ' · claimed ' + age);
+      if (typeof row.claim.note === 'string' && row.claim.note) {
+        bits.push(row.claim.note);
+      }
+    }
+    const places = Array.isArray(row.places) ? row.places : [];
+    for (const place of places.slice(1)) {
+      if (!place || typeof place !== 'object') {
+        continue;
+      }
+      const text = [place.host, place.location].filter((part) => typeof part === 'string' && part).join(' ');
+      bits.push(text || 'another copy');
+    }
+    return bits;
+  }
+
+  function tasksToggle(label, role, fill) {
+    const open = { value: false };
+    const block = createEl('div', 'tasks-fold');
+    const button = createEl('button', 'tasks-fold-button', label);
+    button.type = 'button';
+    button.setAttribute('data-role', role);
+    button.setAttribute('aria-expanded', 'false');
+    const body = createEl('div', 'tasks-fold-body');
+    body.hidden = true;
+    button.addEventListener('click', () => {
+      open.value = !open.value;
+      button.setAttribute('aria-expanded', open.value ? 'true' : 'false');
+      body.hidden = !open.value;
+      if (open.value && !body.firstChild) {
+        fill(body);
+      }
+    });
+    block.appendChild(button);
+    block.appendChild(body);
+    return block;
+  }
+
   function renderTasksRow(row) {
     const card = createEl('article', 'tasks-row' + (row.stale ? ' is-stale' : '') + (row.silent ? ' is-silent' : ''));
+    if (typeof row.id === 'string' || typeof row.key === 'string') {
+      card.setAttribute('data-item', typeof row.id === 'string' ? row.id : row.key);
+    }
     const top = createEl('div', 'tasks-row-top');
     const title = row.title || row.subject || row.branch || row.repo || 'Untitled';
+    const detail = typeof row.detail === 'string' && row.detail ? row.detail : '';
     if (row.kind === 'pr' && typeof row.url === 'string' && row.url.indexOf('https://github.com/') === 0) {
       const link = createEl('a', 'tasks-link', title);
       link.href = row.url;
       link.rel = 'noreferrer';
       top.appendChild(link);
+    } else if (detail) {
+      // A title with detail opens the full text in place; clicking again closes it (U2, U5).
+      const button = createEl('button', 'tasks-title tasks-title-button', title);
+      button.type = 'button';
+      button.setAttribute('data-role', 'title');
+      button.setAttribute('aria-expanded', 'false');
+      const detailBox = createEl('pre', 'tasks-detail');
+      detailBox.hidden = true;
+      const openDetail = (open) => {
+        detailBox.hidden = !open;
+        button.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open && !detailBox.firstChild) {
+          detailBox.textContent = detail;
+        }
+        if (typeof row.key === 'string') {
+          tasksOpen['detail:' + row.key] = open;
+          rememberTasksOpen();
+        }
+      };
+      button.addEventListener('click', () => openDetail(detailBox.hidden));
+      if (typeof row.key === 'string' && tasksOpen['detail:' + row.key] === true) {
+        openDetail(true);
+      }
+      top.appendChild(button);
+      card._detailBox = detailBox;
     } else {
-      top.appendChild(createEl('span', 'tasks-title', title));
+      // No detail (private, trimmed, or an old server): plain text, not clickable.
+      const span = createEl('span', 'tasks-title', title);
+      span.setAttribute('data-role', 'title');
+      top.appendChild(span);
     }
     top.appendChild(createEl('span', 'tasks-age', tasksAge(row)));
     card.appendChild(top);
 
+    if (typeof row.next === 'string' && row.next) {
+      const next = createEl('p', 'tasks-next-line');
+      next.appendChild(createEl('span', 'tasks-next-label', 'You:'));
+      next.appendChild(document.createTextNode(' ' + row.next));
+      card.appendChild(next);
+    }
+
     const tags = createEl('div', 'tasks-tags');
-    tags.appendChild(createEl('span', 'tasks-tag', TASKS_KIND[row.kind] || 'item'));
+    if (row.kind !== 'ledger') {
+      tags.appendChild(createEl('span', 'tasks-tag', TASKS_KIND[row.kind] || 'item'));
+    }
     if (row.repo) {
       tags.appendChild(createEl('span', '', row.repo));
     }
@@ -1497,79 +1736,33 @@
     if (row.silent) {
       tags.appendChild(createEl('span', 'tasks-silent', 'not reporting'));
     }
-    card.appendChild(tags);
-
-    const meta = createEl('div', 'tasks-meta');
-    const where = tasksWhere(row);
-    if (where) {
-      meta.appendChild(createEl('span', '', where));
-    }
-    if (row.kind === 'branch' || row.kind === 'repo') {
-      const state = TASKS_STATE[row.state] || '';
-      const counts = [];
-      if (isFiniteNum(row.ahead) && row.ahead > 0) {
-        counts.push(row.ahead + ' ahead');
-      }
-      if (isFiniteNum(row.behind) && row.behind > 0) {
-        counts.push(row.behind + ' behind');
-      }
-      const detail = [state, counts.join(', ')].filter((part) => part).join(', ');
-      if (detail) {
-        meta.appendChild(createEl('span', '', detail));
-      }
-      if (row.counts_differ) {
-        meta.appendChild(createEl('span', '', 'counts differ by folder'));
-      }
-    }
-    if (row.kind === 'deploy' && isFiniteNum(row.behind)) {
-      meta.appendChild(createEl('span', '', row.behind + ' commits merged, not deployed'));
-    }
-    if (row.kind === 'pr') {
-      const reasons = Array.isArray(row.reasons) ? row.reasons.filter((reason) => typeof reason === 'string') : [];
-      const bits = [];
-      if (row.draft) {
-        bits.push('draft');
-      }
-      if (typeof row.checks === 'string' && row.checks) {
-        bits.push('checks ' + row.checks);
-      }
-      if (reasons.length) {
-        bits.push(reasons.join(', '));
-      }
-      if (bits.length) {
-        meta.appendChild(createEl('span', '', bits.join(' · ')));
-      }
-    }
-    if (row.kind === 'ledger' && row.group === 'working' && row.claim && typeof row.claim === 'object') {
-      const session = typeof row.claim.session === 'string' && row.claim.session ? row.claim.session : 'no session';
-      const age = isFiniteNum(row.claim.since)
-        ? formatAge(Math.max(0, (Date.now() / 1000) - row.claim.since))
-        : 'unknown time';
-      meta.appendChild(createEl('span', '',
-        (row.claim.host || 'unknown host') + ' · ' + session + ' · claimed ' + age));
-      if (typeof row.claim.note === 'string' && row.claim.note) {
-        meta.appendChild(createEl('span', '', row.claim.note));
-      }
-    }
-    if (meta.childNodes.length) {
-      card.appendChild(meta);
+    if (tags.childNodes.length) {
+      card.appendChild(tags);
     }
 
-    const places = Array.isArray(row.places) ? row.places : [];
-    if (places.length > 1 && typeof row.key === 'string') {
-      const extra = places.length - 1;
-      const where = 'also in ' + extra + (extra === 1 ? ' place' : ' places');
-      card.appendChild(tasksFold('also:' + row.key, where, (body) => {
-        const list = createEl('ul', 'tasks-places');
-        for (const place of places.slice(1)) {
-          if (!place || typeof place !== 'object') {
-            continue;
-          }
-          const text = [place.host, place.location].filter((part) => typeof part === 'string' && part).join(' ');
-          list.appendChild(createEl('li', '', text || 'another copy'));
+    if (tasksHasClaim(row)) {
+      card.appendChild(createEl('p', 'tasks-working',
+        'A Claude conversation is working on this · ' + tasksClaimAge(row.claim)));
+    }
+
+    const noise = tasksNoise(row);
+    if (noise.length) {
+      card.appendChild(tasksToggle('details', 'details-toggle', (body) => {
+        const meta = createEl('div', 'tasks-meta');
+        if (row.kind === 'ledger') {
+          meta.appendChild(createEl('span', 'tasks-tag', 'ledger'));
         }
-        body.appendChild(list);
+        for (const bit of noise) {
+          meta.appendChild(createEl('span', '', bit));
+        }
+        body.appendChild(meta);
       }));
+    }
+
+    card._actions = createEl('div', 'tasks-actions');
+    card.appendChild(card._actions);
+    if (card._detailBox) {
+      card.appendChild(card._detailBox);
     }
     return card;
   }
@@ -1586,7 +1779,7 @@
   // Render `rows` in order, showing at most TASKS_PER_REPO git rows of each repo;
   // the rest of a repo go behind one "N more in <repo>" fold placed right after
   // that repo's last shown row. `list` is 'shown' or 'fold' (plan 4.2 step 2).
-  function appendCapped(container, rows, group, list) {
+  function appendCapped(container, rows, group, list, board) {
     const hiddenByRepo = new Map();
     const seen = new Map();
     for (const row of rows) {
@@ -1613,13 +1806,21 @@
       if (count > TASKS_PER_REPO) {
         continue;
       }
-      container.appendChild(renderTasksRow(row));
+      const card = renderTasksRow(row);
+      if (board && card._actions) {
+        renderTasksActions(board, row, card._actions);
+      }
+      container.appendChild(card);
       const hidden = repo === null ? null : hiddenByRepo.get(repo);
       if (hidden && count === TASKS_PER_REPO) {
         container.appendChild(tasksFold('cap:' + group + ':' + list + ':' + repo,
           hidden.length + ' more in ' + repo, (body) => {
             for (const extra of hidden) {
-              body.appendChild(renderTasksRow(extra));
+              const card = renderTasksRow(extra);
+              if (board && card._actions) {
+                renderTasksActions(board, extra, card._actions);
+              }
+              body.appendChild(card);
             }
           }));
       }
@@ -1631,6 +1832,300 @@
     const ages = rows.map((row) => row.age_days).filter(isFiniteNum);
     const oldest = ages.length ? ' (oldest ' + tasksPlural(Math.max(...ages), 'day') + ')' : '';
     return rows.length + ' older than ' + days + ' days' + oldest;
+  }
+
+  // The newest action the server reports for a card, matched by its ledger id.
+  function tasksServerAction(board, row) {
+    const actions = Array.isArray(board && board.actions) ? board.actions : [];
+    let found = null;
+    for (const action of actions) {
+      if (action && action.item_id === row.id) {
+        found = action;
+      }
+    }
+    return found;
+  }
+
+  // The server has a row for this id whose state is no longer queued: the
+  // "sent" record has done its job (U4).
+  function tasksServerHas(board, id) {
+    const actions = Array.isArray(board && board.actions) ? board.actions : [];
+    for (const action of actions) {
+      if (action && action.id === id && action.state && action.state !== 'queued') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Drop a "sent" record once the server reports its row, or after 24 h.
+  function tasksPruneSent(board) {
+    const now = Date.now();
+    let changed = false;
+    for (const key of Object.keys(tasksPending)) {
+      const entry = tasksPending[key];
+      if (!entry || entry.sent !== true) {
+        continue;
+      }
+      if (!isFiniteNum(entry.at) || now - entry.at >= TASKS_SENT_MAX_MS || tasksServerHas(board, entry.id)) {
+        delete tasksPending[key];
+        changed = true;
+      }
+    }
+    if (changed) {
+      rememberTasksPending();
+    }
+  }
+
+  // The "sent" record kept for this card, if the server has not reported it yet.
+  function tasksSentFor(row) {
+    const entry = tasksPending['sent:' + row.id];
+    return entry && entry.sent === true ? entry : null;
+  }
+
+  function tasksPendingKey(row, act) {
+    return row.id + ':' + act;
+  }
+
+  function tasksNewId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    // Older browsers: the same canonical shape, so the server accepts it.
+    const bytes = new Uint8Array(16);
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' +
+      hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+
+  // The id is minted on the first tap and reused for every retry (U4).
+  function tasksMintPending(row, act, note) {
+    const key = tasksPendingKey(row, act);
+    const existing = tasksPending[key];
+    if (existing && existing.id) {
+      return existing;
+    }
+    // `note` is always a string: "" when the action has none (U4).
+    const body = { id: tasksNewId(), item_id: row.id, action: act, note: note || '' };
+    const now = Date.now();
+    tasksPending[key] = { id: body.id, body: body, due: now + TASKS_UNDO_MS, at: now, tapped: now };
+    rememberTasksPending();
+    return tasksPending[key];
+  }
+
+  function tasksDropPending(key) {
+    if (tasksPending[key]) {
+      delete tasksPending[key];
+      rememberTasksPending();
+    }
+  }
+
+  // The POST was accepted. Keep a "sent" record, keyed by the item id, until
+  // the server's `actions` list reports this id in a state other than queued,
+  // or 24 h pass (U4). The pending entry is what goes.
+  function tasksMarkSent(entry) {
+    const item = entry.body.item_id;
+    delete tasksPending[item + ':' + entry.body.action];
+    tasksPending['sent:' + item] = {
+      sent: true, id: entry.id, item: item, action: entry.body.action, at: Date.now()
+    };
+    rememberTasksPending();
+  }
+
+  function tasksActButton(act, label) {
+    const button = createEl('button', 'tasks-act', label);
+    button.type = 'button';
+    button.setAttribute('data-act', act);
+    return button;
+  }
+
+  // Buttons, the reply box and the result line. Drawn into the slot the card
+  // reserved above its detail text (U4).
+  function renderTasksActions(board, row, slot) {
+    clearNode(slot);
+    const offered = TASKS_ACTIONS[row.group];
+    const canAct = !!(board && board.can_act === true && readActionKey() &&
+      row.kind === 'ledger' && typeof row.id === 'string' && offered && !tasksHasClaim(row));
+    const pending = offered
+      ? offered.map((spec) => tasksPending[tasksPendingKey(row, spec.act)]).find((entry) => entry)
+      : null;
+    const server = tasksServerAction(board, row);
+
+    if (pending) {
+      // A pending entry hides every button until it resolves (U4).
+      tasksShowPending(row, pending, slot);
+      return;
+    }
+    const sent = tasksSentFor(row);
+    if (sent && !(server && server.id === sent.id && server.state && server.state !== 'queued')) {
+      // The POST succeeded. Buttons stay hidden until the server reports a
+      // row for this id that is no longer queued (U4).
+      slot.appendChild(createEl('p', 'tasks-result', 'Sent. Applies within 5 minutes.'));
+      return;
+    }
+    if (server && server.state === 'applied') {
+      slot.appendChild(createEl('p', 'tasks-result', TASKS_RESULT_TEXT[server.action] || 'Applied'));
+      return;
+    }
+    if (server && server.state === 'queued') {
+      slot.appendChild(createEl('p', 'tasks-result', 'Sent. Applies within 5 minutes.'));
+      return;
+    }
+    if (server && server.state === 'failed') {
+      const message = typeof server.result === 'string' && server.result
+        ? server.result
+        : 'Not applied';
+      slot.appendChild(createEl('p', 'tasks-result is-bad', message));
+    } else if (server && server.state === 'expired') {
+      slot.appendChild(createEl('p', 'tasks-result is-bad', 'Not applied: the rig did not check in'));
+    } else if (tasksNotice[row.id]) {
+      slot.appendChild(createEl('p', 'tasks-result is-bad', tasksNotice[row.id]));
+    }
+    if (canAct) {
+      slot.appendChild(tasksButtons(row));
+    }
+  }
+
+  function tasksShowPending(row, entry, slot) {
+    const waiting = isFiniteNum(entry.due) && entry.due > Date.now();
+    const line = createEl('p', 'tasks-result');
+    line.appendChild(document.createTextNode('Queued: ' + entry.body.action));
+    if (waiting) {
+      // "· Undo" follows the words; the button itself is on the next row, so
+      // it never occupies the place the tapped button did (U4).
+      line.appendChild(document.createTextNode(' ·'));
+      line.appendChild(document.createElement('br'));
+      const undo = createEl('button', 'tasks-undo', 'Undo');
+      undo.type = 'button';
+      undo.setAttribute('data-role', 'undo');
+      // The first 600 ms after the tap is the same tap arriving twice. The
+      // time kept is the original tap, so a redraw inside that window does
+      // not start it again.
+      const tapped = isFiniteNum(entry.tapped) ? entry.tapped : entry.at;
+      const wait = isFiniteNum(tapped) ? TASKS_UNDO_ARM_MS - (Date.now() - tapped) : 0;
+      if (wait > 0) {
+        undo.disabled = true;
+        window.setTimeout(() => {
+          undo.disabled = false;
+        }, wait);
+      }
+      undo.addEventListener('click', () => {
+        const since = isFiniteNum(entry.tapped) ? entry.tapped : entry.at;
+        if (isFiniteNum(since) && Date.now() - since < TASKS_UNDO_ARM_MS) {
+          return;
+        }
+        tasksDropPending(tasksPendingKey(row, entry.body.action));
+        renderTasks(tasksLastBoard);
+      });
+      line.appendChild(undo);
+    }
+    slot.appendChild(line);
+  }
+
+  function tasksButtons(row) {
+    const box = createEl('div', 'tasks-buttons');
+    for (const spec of TASKS_ACTIONS[row.group]) {
+      if (spec.act === 'reply') {
+        box.appendChild(tasksReply(row));
+        continue;
+      }
+      const button = tasksActButton(spec.act, spec.label);
+      button.addEventListener('click', () => tasksTap(row, spec.act, null));
+      box.appendChild(button);
+    }
+    return box;
+  }
+
+  function tasksReply(row) {
+    const wrap = createEl('div', 'tasks-reply');
+    const open = tasksActButton('reply', 'Reply…');
+    const input = createEl('textarea', 'tasks-reply-input');
+    input.setAttribute('data-role', 'reply-input');
+    input.maxLength = TASKS_NOTE_MAX;
+    input.rows = 3;
+    const send = tasksActButton('reply', 'Send');
+    send.setAttribute('data-role', 'reply-send');
+    const key = 'reply-open:' + row.key;
+    const showReply = (focus) => {
+      input.hidden = false;
+      send.hidden = false;
+      open.hidden = true;
+      tasksOpen[key] = true;
+      if (focus) {
+        input.focus();
+      }
+    };
+    input.addEventListener('input', () => {
+      tasksOpen[key + ':text'] = input.value;
+    });
+    if (typeof tasksOpen[key + ':text'] === 'string') {
+      input.value = tasksOpen[key + ':text'];
+    }
+    if (tasksOpen[key] === true) {
+      showReply(false);
+    } else {
+      input.hidden = true;
+      send.hidden = true;
+    }
+    open.addEventListener('click', () => showReply(true));
+    send.addEventListener('click', () => {
+      const note = input.value.trim();
+      if (!note) {
+        return;
+      }
+      delete tasksOpen[key];
+      delete tasksOpen[key + ':text'];
+      tasksTap(row, 'reply', note.slice(0, TASKS_NOTE_MAX));
+    });
+    wrap.appendChild(open);
+    wrap.appendChild(input);
+    wrap.appendChild(send);
+    return wrap;
+  }
+
+  function tasksTap(row, act, note) {
+    delete tasksNotice[row.id];
+    tasksMintPending(row, act, note);
+    renderTasks(tasksLastBoard);
+    tasksArmUndo();
+  }
+
+  function tasksArmUndo() {
+    if (tasksUndoTimer !== null) {
+      return;
+    }
+    const dues = Object.values(tasksPending).map((entry) => entry.due).filter(isFiniteNum);
+    if (!dues.length) {
+      return;
+    }
+    const wait = Math.max(0, Math.min(...dues) - Date.now());
+    tasksUndoTimer = window.setTimeout(() => {
+      tasksUndoTimer = null;
+      tasksFlushPending();
+      tasksArmUndo();
+    }, wait);
+  }
+
+  // The Undo window has closed: send every due action, keeping its id.
+  function tasksFlushPending() {
+    const now = Date.now();
+    for (const entry of Object.values(tasksPending)) {
+      if (!entry || entry.sent === true || !entry.body) {
+        continue;
+      }
+      if (!isFiniteNum(entry.due) || entry.due <= now) {
+        tasksPostAction(entry);
+      }
+    }
   }
 
   function renderTasksGroup(board, spec) {
@@ -1655,20 +2150,57 @@
       return null;
     }
     const section = createEl('section', 'tasks-group');
+    section.setAttribute('data-group', spec.id);
     const count = names.reduce((sum, name) => sum + tasksCount(board, name), 0);
-    section.appendChild(createEl('h3', 'tasks-group-heading', spec.label + ' ' + count));
     const rows = createEl('div', 'tasks-rows');
-    appendCapped(rows, fresh, spec.id, 'shown');
+    // "Do next" is separate. "Waiting on you" shows its first 5 cards; every
+    // other group is one closed header row (U1).
+    const collapsed = spec.id !== 'needs-you';
+    const open = collapsed ? tasksOpen['group:' + spec.id] === true : true;
+    if (collapsed) {
+      const header = createEl('button', 'tasks-group-toggle', spec.label + ' ' + count);
+      header.type = 'button';
+      header.setAttribute('data-role', 'group-toggle');
+      header.setAttribute('aria-expanded', open ? 'true' : 'false');
+      header.addEventListener('click', () => {
+        tasksOpen['group:' + spec.id] = tasksOpen['group:' + spec.id] !== true;
+        rememberTasksOpen();
+        renderTasks(tasksLastBoard);
+      });
+      section.appendChild(header);
+      if (!open) {
+        return section;
+      }
+    } else {
+      section.appendChild(createEl('h3', 'tasks-group-heading', spec.label + ' ' + count));
+    }
+    const shown = spec.id === 'needs-you' && tasksOpen['all:' + spec.id] !== true
+      ? fresh.slice(0, TASKS_NEEDS_YOU_SHOWN)
+      : fresh;
+    appendCapped(rows, shown, spec.id, 'shown', board);
+    if (shown.length < fresh.length) {
+      const more = createEl('button', 'tasks-show-all', 'Show all ' + fresh.length);
+      more.type = 'button';
+      more.setAttribute('data-role', 'show-all');
+      more.addEventListener('click', () => {
+        tasksOpen['all:' + spec.id] = true;
+        rememberTasksOpen();
+        renderTasks(tasksLastBoard);
+      });
+      rows.appendChild(more);
+    }
     if (stale.length) {
       rows.appendChild(tasksFold('fold:' + spec.id, tasksStaleLabel(board, stale), (body) => {
-        appendCapped(body, stale, spec.id, 'fold');
+        appendCapped(body, stale, spec.id, 'fold', board);
       }));
     }
     if (old.length) {
       const word = old.length === 1 ? '1 old item' : old.length + ' old items';
       rows.appendChild(tasksFold('old:' + spec.id, word, (body) => {
         for (const row of old) {
-          body.appendChild(renderTasksRow(row));
+          const card = renderTasksRow(row);
+          renderTasksActions(board, row, card._actions);
+          body.appendChild(card);
         }
       }));
     }
@@ -1784,15 +2316,181 @@
     dom.tasksNext.hidden = dom.tasksNextList.childNodes.length === 0;
   }
 
+  // Counts, the per-source scan line and the key buttons, behind one toggle.
+  // Scan problems (silent host, failed source) stay in tasksWarnings (U3).
+  function tasksBoardDetails() {
+    const block = dom.tasksBoardDetails;
+    if (!block) {
+      return;
+    }
+    const wasOpen = block.querySelector('[data-role="board-details"]') &&
+      block.querySelector('[data-role="board-details"]').getAttribute('aria-expanded') === 'true';
+    const addKey = tasksAddActionKey();
+    clearNode(block);
+    const button = createEl('button', 'tasks-fold-button', 'Board details');
+    button.type = 'button';
+    button.setAttribute('data-role', 'board-details');
+    button.setAttribute('aria-expanded', wasOpen ? 'true' : 'false');
+    const body = createEl('div', 'tasks-fold-body');
+    body.hidden = !wasOpen;
+    const move = () => {
+      if (dom.tasksCounts.textContent) {
+        body.appendChild(dom.tasksCounts);
+        dom.tasksCounts.hidden = false;
+      }
+      if (dom.tasksScans.textContent) {
+        body.appendChild(dom.tasksScans);
+        dom.tasksScans.hidden = false;
+      }
+      body.appendChild(dom.tasksKeyForm);
+      dom.tasksKeyForm.hidden = false;
+      if (addKey) {
+        body.appendChild(addKey);
+      }
+    };
+    if (wasOpen) {
+      move();
+    }
+    button.addEventListener('click', () => {
+      const open = body.hidden;
+      body.hidden = !open;
+      button.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open && !body.firstChild) {
+        move();
+      }
+    });
+    block.appendChild(button);
+    block.appendChild(body);
+  }
+
+  // Shown only when the server says actions are on and this browser has no
+  // action key yet, so one can be added without "Forget keys" (U4).
+  function tasksAddActionKey() {
+    const board = tasksLastBoard;
+    if (!board || board.can_act !== true || readActionKey() || !readTasksKey()) {
+      return null;
+    }
+    const form = createEl('form', 'tasks-key-form');
+    form.setAttribute('data-role', 'add-action-key');
+    const label = createEl('label', 'tasks-key-label', 'Add action key');
+    const input = createEl('input', 'tasks-key');
+    input.type = 'password';
+    input.setAttribute('data-role', 'add-action-key-input');
+    input.autocomplete = 'current-password';
+    input.spellcheck = false;
+    label.appendChild(input);
+    const save = createEl('button', 'tasks-key-save', 'Save');
+    save.type = 'submit';
+    form.appendChild(label);
+    form.appendChild(save);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const value = input.value.trim();
+      if (!value) {
+        return;
+      }
+      try {
+        storeActionKey(value);
+      } catch (_err) {
+        tasksMessage('This browser will not store the key.');
+        return;
+      }
+      tasksMessage('Action key saved.');
+      if (tasksLastBoard) {
+        renderTasks(tasksLastBoard);
+      }
+    });
+    return form;
+  }
+
+  // What the server said went wrong, without trusting its markup.
+  async function tasksErrorText(resp) {
+    try {
+      const body = await resp.json();
+      if (body && typeof body.error === 'string' && body.error) {
+        return body.error;
+      }
+      if (body && typeof body.message === 'string' && body.message) {
+        return body.message;
+      }
+    } catch (_err) {
+      // No JSON: the status is the message.
+    }
+    return 'Not accepted (' + resp.status + ')';
+  }
+
+  // One POST per pending action. A 4xx (not 401) shows the message and gives
+  // the buttons back; a network error or 5xx keeps the pending POST so the
+  // next refresh retries the same id (U4).
+  async function tasksPostAction(entry) {
+    const key = readActionKey();
+    if (!key || entry.sending) {
+      return;
+    }
+    entry.sending = true;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const resp = await fetch('/api/waiting/action', {
+        method: 'POST',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {
+          'Authorization': 'Bearer ' + key,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(entry.body)
+      });
+      if (resp.status === 401) {
+        clearActionKey();
+        tasksDropPending(entry.body.item_id + ':' + entry.body.action);
+        tasksMessage('Action key was not accepted and has been cleared. Enter it again.');
+        if (tasksLastBoard) {
+          renderTasks(tasksLastBoard);
+        }
+        return;
+      }
+      if (resp.status >= 400 && resp.status < 500) {
+        // A 429 or 400 shows the server's own message on the card, and the
+        // buttons come back (U4).
+        const message = await tasksErrorText(resp);
+        tasksDropPending(entry.body.item_id + ':' + entry.body.action);
+        tasksNotice[entry.body.item_id] = message;
+        tasksMessage(message);
+        if (tasksLastBoard) {
+          renderTasks(tasksLastBoard);
+        }
+        return;
+      }
+      if (!resp.ok) {
+        // A 5xx keeps the pending POST; the next refresh retries the same id.
+        entry.sending = false;
+        return;
+      }
+      tasksMarkSent(entry);
+      if (tasksLastBoard) {
+        renderTasks(tasksLastBoard);
+      }
+    } catch (_err) {
+      // Network failure: the pending POST stays, and the next refresh retries it.
+      entry.sending = false;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  }
+
   function renderTasks(board) {
     if (!dom.tasksGroups) {
       return;
     }
+    tasksLastBoard = board;
+    tasksPruneSent(board);
     dom.tasksKeyForm.hidden = true;
-    dom.tasksForget.hidden = !readTasksKey();
+    dom.tasksForget.hidden = !(readTasksKey() || readActionKey());
     tasksHeader(board);
     tasksScanLine(board);
     renderTasksNext(board);
+    tasksBoardDetails();
     clearNode(dom.tasksGroups);
     let shown = 0;
     for (const spec of TASKS_GROUPS) {
@@ -1844,6 +2542,8 @@
         throw new Error('Invalid JSON payload');
       }
       renderTasks(board);
+      tasksArmUndo();
+      tasksFlushPending();
     } catch (_err) {
       // The panel only. Last rows stay, and the page-wide banner is untouched.
       tasksMessage('Waiting board unavailable');
@@ -1856,22 +2556,32 @@
   function saveTasksKey(event) {
     event.preventDefault();
     const value = dom.tasksKey.value.trim();
-    if (!value) {
+    const action = dom.tasksActionKey ? dom.tasksActionKey.value.trim() : '';
+    if (!value && !action) {
       return;
     }
     try {
-      storeTasksKey(value);
+      if (value) {
+        storeTasksKey(value);
+      }
+      if (action) {
+        storeActionKey(action);
+      }
     } catch (_err) {
       tasksMessage('This browser will not store the key.');
       return;
     }
     dom.tasksKey.value = '';
+    if (dom.tasksActionKey) {
+      dom.tasksActionKey.value = '';
+    }
     tasksStopped = false;
     fetchWaiting();
   }
 
   function forgetTasksKey() {
     clearTasksKey();
+    clearActionKey();
     tasksStopped = false;
     showTasksKeyForm('Enter the read key to see your tasks.');
   }
@@ -1992,6 +2702,7 @@
   }
 
   fitHeroPct();
+  tasksArmUndo();
   fetchSummary();
   fetchWaiting();
   window.setInterval(fetchSummary, POLL_MS);
