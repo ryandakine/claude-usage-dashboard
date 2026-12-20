@@ -400,7 +400,8 @@ def board_view(stored, now):
     return view
 
 
-def render(stored, now, budget=RESPONSE_BUDGET, *, can_act=False, actions=()):
+def render(stored, now, budget=RESPONSE_BUDGET, *, can_act=False, actions=(),
+           history=None, history_more=0, fast_apply=False, can_restore=False):
     """The exact bytes GET /api/waiting sends, trimmed to `budget` (W11).
 
     `next` is ranked before the trim; a listed row the trim removed is
@@ -409,6 +410,18 @@ def render(stored, now, budget=RESPONSE_BUDGET, *, can_act=False, actions=()):
     view = board_view(stored, now)
     view.update(can_act=can_act, actions=[])
     remaining = 64 * 1024 - 2
+    # Standalone projections without queue data keep the legacy shape.
+    if history is not None:
+        view.update(fast_apply=fast_apply, can_restore=can_restore, history=[], history_more=history_more)
+        size = 2
+        for entry in history:
+            added = len(dumps(entry).encode()) + bool(view['history'])
+            if size + added > 12 * 1024:
+                view['history_more'] += len(history) - len(view['history'])
+                break
+            view['history'].append(entry)
+            size += added
+        remaining -= size
     for action in actions:
         remaining -= len(dumps(action).encode()) + bool(view['actions'])
         if remaining < 0:

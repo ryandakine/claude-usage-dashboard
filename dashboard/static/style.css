@@ -1352,10 +1352,6 @@ body.zone-stop .weekly-panel {
   overflow-wrap: anywhere;
 }
 
-.tasks-next-item > * + * {
-  margin-left: 12px;
-}
-
 .tasks-next-place {
   color: var(--text-secondary);
 }
@@ -1471,6 +1467,33 @@ body.zone-stop .weekly-panel {
 
 .tasks-result.is-bad {
   color: var(--err-fg);
+}
+
+/* "Changed today": the same folded group as the others (B3). */
+.tasks-history-action,
+.tasks-history-more {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.tasks-history-more {
+  color: var(--text-secondary);
+}
+
+/* "Do next" rows carry the card's button row under the name (C1, C2). */
+.tasks-next-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  row-gap: 4px;
+}
+
+.tasks-next-item .tasks-next-line,
+.tasks-next-item .tasks-actions {
+  flex-basis: 100%;
 }
 
 .tasks-board-details {

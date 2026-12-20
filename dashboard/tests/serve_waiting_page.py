@@ -256,7 +256,10 @@ def large_board():
                                'ledger': source(counts={name: len(rows[name]) for name in ledger_groups},
                                                 stale_later=5, bad_claims=0)}}],
         'counts': {name: len(rows[name]) for name in groups}, 'ledger_host': 'laptop',
-        'next': [{'key': rows['needs-you'][0]['key'], 'why': 'overdue'}],
+        # One ledger row and one git row, so the browser check can tell them
+        # apart: only the ledger row grows a "You:" line and buttons (C1).
+        'next': [{'key': rows['needs-you'][0]['key'], 'why': 'overdue'},
+                 {'key': rows['ready'][0]['key'], 'why': 'pr-ready'}],
         'can_act': True, 'actions': [],
     }
 
@@ -317,6 +320,38 @@ def read_action_log():
     return [json.loads(line) for line in ACTION_LOG.read_text().splitlines() if line]
 
 
+def history_rows():
+    """The `history` list GET /api/waiting adds (plan B2), from WAITING_HISTORY.
+
+    Each entry is one applied action: id, item_id, action, title, done_at,
+    restorable, and restore (null, or {state, result}). Synthetic test data.
+    """
+    raw = os.environ.get('WAITING_HISTORY', '')
+    if not raw:
+        return [], 0
+    try:
+        sent = json.loads(raw)
+    except ValueError:
+        return [], 0
+    rows = sent.get('history') if isinstance(sent, dict) else sent
+    more = sent.get('history_more', 0) if isinstance(sent, dict) else 0
+    if not isinstance(rows, list):
+        return [], 0
+    clean = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        entry = {'id': row.get('id', ''), 'item_id': row.get('item_id', ''),
+                 'action': row.get('action', ''), 'title': row.get('title', ''),
+                 'done_at': row.get('done_at', NOW), 'restorable': row.get('restorable') is True,
+                 'restore': None}
+        restore = row.get('restore')
+        if isinstance(restore, dict) and restore.get('state') in ('queued', 'applied', 'failed'):
+            entry['restore'] = {'state': restore['state'], 'result': restore.get('result', '')}
+        clean.append(entry)
+    return clean, more if isinstance(more, int) and more > 0 else 0
+
+
 def accepted_actions():
     """The POSTs this process accepted, oldest first, as GET /api/waiting rows.
 
@@ -325,11 +360,18 @@ def accepted_actions():
     """
     override = os.environ.get('WAITING_ACTION_STATE', '')
     rows = []
+    undone = set()
     for entry in read_action_log():
         if entry.get('status', 200) != 200:
             continue
         body = entry.get('body') if isinstance(entry.get('body'), dict) else {}
+        # A restore is not an action on the item. The plan keeps restore rows
+        # out of `actions` so the card gets its buttons back (B2).
         state = entry.get('state') or override or 'queued'
+        if body.get('action') == 'restore':
+            if state == 'applied':
+                undone.add(body.get('undo_id'))
+            continue
         if state not in ('queued', 'applied', 'failed', 'expired'):
             state = 'queued'
         row = {'id': body.get('id', ''), 'item_id': body.get('item_id', ''),
@@ -338,7 +380,7 @@ def accepted_actions():
         if state == 'failed' and not row['result']:
             row['result'] = 'the ledger refused it'
         rows.append(row)
-    return rows
+    return [row for row in rows if row['id'] not in undone]
 
 
 def set_action_state(action_id, state, result):
@@ -367,6 +409,16 @@ class Handler(server.Handler):
                 return self.reply(status, {'error': 'fixture'})
             body = json.loads(self.server.waiting_fixture.read_text())
             recorded = accepted_actions()
+            # The new keys are additive (plan D5). An old answer, which is what
+            # the existing checks read, carries none of them.
+            if os.environ.get('WAITING_FAST_APPLY') == '1':
+                body['fast_apply'] = True
+            if os.environ.get('WAITING_CAN_RESTORE') == '1':
+                body['can_restore'] = True
+            history, more = history_rows()
+            if history:
+                body['history'] = history
+                body['history_more'] = more
             if recorded:
                 # An accepted POST comes back as a queued row until a test flips it.
                 by_item = {row['item_id']: row for row in body.get('actions', []) if isinstance(row, dict)}
@@ -411,6 +463,9 @@ class Handler(server.Handler):
             return self.reply(401, {'error': 'action key not accepted'})
         if status == 429:
             return self.reply(429, {'error': 'too many actions, try again shortly'})
+        if status == 409:
+            # What the server says when a Put back is refused (plan B2).
+            return self.reply(409, {'error': 'changed again since: not put back'})
         if status != 200:
             return self.reply(status, {'error': 'fixture'})
         return self.reply(200, {'ok': True, 'state': 'queued'})

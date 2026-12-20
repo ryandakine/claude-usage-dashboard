@@ -658,7 +658,7 @@ def _account_card(host, entry, now):
 
 
 ACTION_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
-ACTIONS = ('done', 'yes', 'no', 'later', 'keep', 'file', 'reply')
+ACTIONS = ('done', 'yes', 'no', 'later', 'keep', 'file', 'reply', 'restore')
 
 
 def actions_enabled(config):
@@ -686,7 +686,12 @@ class InvalidActionNote(ValueError):
 
 
 def validate_action(data):
-    if not isinstance(data, dict) or set(data) - {'note'} != {'id', 'item_id', 'action'}:
+    fields = {'id', 'item_id', 'action'}
+    if isinstance(data, dict) and data.get('action') == 'restore':
+        fields.add('undo_id')
+        if not isinstance(data.get('undo_id'), str) or not ACTION_ID.fullmatch(data['undo_id']):
+            raise ValueError('invalid undo ID')
+    if not isinstance(data, dict) or set(data) - {'note'} != fields:
         raise ValueError('invalid action fields')
     if (not isinstance(data['id'], str) or not ACTION_ID.fullmatch(data['id'])
             or not isinstance(data['item_id'], str) or not ULID_RE.fullmatch(data['item_id'])

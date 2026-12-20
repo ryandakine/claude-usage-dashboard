@@ -379,6 +379,8 @@ async function check(b, U) {
   await finishUndo(p);
   ps = posts().slice(n0);
   ok(ps.length === 1 && ps[0].body.id === eid, `E reload mid-wait sends same id once (${ps.length})`);
+  // End E's fast polling window before the independent retry cases.
+  await p.request.get(U + '/api/waiting/actions/seen?id=' + eid + '&state=applied');
   // sizes
   const small = await p.evaluate(() =>
     [
@@ -492,16 +494,24 @@ async function check(b, U) {
     aborted++;
     return route.abort();
   });
+  // Even during Undo, F can trigger a successful poll and hence a retry.
+  let failedBoards = 0;
+  await p.route('**/api/waiting', (route) => {
+    failedBoards++;
+    return route.fulfill({ status: 503 });
+  });
   await card(J).locator('[data-act="done"]').click();
   const original = (await pending())[J + ':done'];
   await finishUndo(p);
-  await p.route('**/api/waiting', (route) => route.fulfill({ status: 503 }), { times: 1 });
+  const beforeReload = failedBoards;
   await p.reload({ waitUntil: 'load' });
   await p.waitForTimeout(1200);
   ok(
-    aborted === 1 && (await pending())[J + ':done'].id === original.id,
+    failedBoards > beforeReload && aborted === 1 &&
+      JSON.stringify((await pending())[J + ':done'].body) === JSON.stringify(original.body),
     'network failure waits through unsuccessful board fetch',
   );
+  await p.unroute('**/api/waiting');
   await p.unroute('**/api/waiting/action');
   await reload(p);
   const retried = posts().filter((x) => x.body.item_id === J);
@@ -510,6 +520,11 @@ async function check(b, U) {
     'network retry keeps original body',
   );
 
+  // Finish both successful sends so they cannot trigger another retry
+  // between a controlled POST response and the next reload.
+  for (const id of [saved.id, original.id])
+    await p.request.get(U + '/api/waiting/actions/seen?id=' + id + '&state=applied');
+  await reload(p);
   const G = ids[10];
   setStatus(429);
   await tap(G);
@@ -521,7 +536,12 @@ async function check(b, U) {
 
   const H = ids[11];
   setStatus(503);
-  await tap(H);
+  const failed = await tap(H);
+  // Response headers can arrive before the 503 handler releases its claim.
+  await p.waitForFunction((key) => {
+    const entry = JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending'))[key];
+    return entry && !entry.due && !entry.sending;
+  }, H + ':done');
   await p.evaluate(() => {
     const k = 'usage-dashboard-waiting-pending';
     const entries = JSON.parse(localStorage.getItem(k));
@@ -530,6 +550,7 @@ async function check(b, U) {
   });
   await reload(p);
   ok(
+    posts().filter((x) => x.body.id === failed.id).length === 1 &&
     (await txt(H)).includes('Not sent: try again') && (await liveBtns(H)) > 0 && !(await pending())[H + ':done'],
     '24-hour failure drops and restores buttons',
   );
@@ -555,9 +576,313 @@ async function check(b, U) {
   setStatus(401);
   await tap(ids[13]);
   await p.getByText('Action key was not accepted').waitFor({ timeout: 5000 });
+  await p.locator('[data-group="old"] [data-role="group-toggle"]').click();
   ok(
     (await p.evaluate(() => !localStorage.getItem('usage-dashboard-action-key'))) &&
       (await p.innerText('#tasks-status')).includes('has been cleared'),
     '401 clears action key and explains',
   );
+  // 13, first part: an old server answer carries no history, so no group.
+  ok((await p.locator('[data-group="changed"]').count()) === 0, '13 no Changed today group without history');
+  await p.context().close();
+  setStatus(200);
+
+  // 12. One scheduler: about every 5 s after a send, back to 30 s once the
+  // server reports the action applied and once the 2-minute window passes.
+  {
+    const r = await open(1720, 1300);
+    const seen = [];
+    r.on('response', (resp) => {
+      if (resp.url() === U + '/api/waiting' && resp.status() === 200) seen.push(resp);
+    });
+    // Give each real HTTP response time to re-arm the fake clock's timer.
+    const countFetches = async (ms) => {
+      const start = seen.length;
+      for (let left = ms; left > 0; left -= 1000) {
+        await r.clock.runFor(Math.min(left, 1000));
+        await r.waitForTimeout(40);
+      }
+      return seen.length - start;
+    };
+    const quiet = await countFetches(20000);
+    ok(quiet === 0 && (await countFetches(12000)) === 1, '12 idle board polls once near 30 s');
+    const row = r.locator(`[data-item="${D}"]`);
+    const before = posts().length;
+    await row.locator('[data-act="done"]').click();
+    await finishUndo(r);
+    const sent = posts().slice(before);
+    ok(
+      sent.length === 1 && sent[0].status === 200 && (await row.innerText()).includes('Sent. Applies within 5 minutes.'),
+      '12 old server answer keeps the old Sent text',
+    );
+    await r.evaluate(() => {
+      const original = window.fetch;
+      window.boardTimes = [];
+      window.fetch = function (url, ...args) {
+        if (url === '/api/waiting') window.boardTimes.push(Date.now());
+        return original.call(this, url, ...args);
+      };
+    });
+    const fast = await countFetches(20000);
+    const times = await r.evaluate(() => window.boardTimes);
+    const gaps = times.slice(1).map((time, i) => time - times[i]);
+    ok(fast >= 3 && fast <= 4 && times.length === fast && gaps.every((ms) => ms >= 4000 && ms <= 6500), '12 board fetched about every 5 s (' + fast + ' in 20 s)');
+    await r.request.get(U + '/api/waiting/actions/seen?id=' + sent[0].body.id + '&state=applied');
+    await countFetches(6000);
+    await row.getByText('Marked done').waitFor({ timeout: 5000 });
+    const settled = await countFetches(20000);
+    ok(settled === 0 && (await countFetches(12000)) === 1, '12 polling slows once the server reports applied (' + settled + ' in 20 s)');
+
+    const other = r.locator(`[data-item="${C}"]`);
+    await other.locator('[data-act="later"]').click();
+    await finishUndo(r);
+    await other.getByText('Sent. Applies').waitFor({ timeout: 5000 });
+    const aged = await countFetches(20000);
+    ok(aged >= 3 && aged <= 4, '12 a fresh send polls fast again (' + aged + ' in 20 s)');
+    await r.clock.fastForward(60000);
+    await r.waitForTimeout(400);
+    await r.reload({ waitUntil: 'load' });
+    await other.getByText('Sent. Applies').waitFor({ timeout: 5000 });
+    const kept = await countFetches(20000);
+    ok(kept >= 3 && kept <= 4, '12 a reload inside the window stays fast (' + kept + ' in 20 s)');
+    await countFetches(25000);
+    const slow = await countFetches(35000);
+    ok(slow === 1, '12 back to 30 s after the original deadline (' + slow + ' in 35 s)');
+    await r.context().close();
+  }
+
+  // The fast wording only while the server reports a fast worker.
+  {
+    const ctx = await b.newContext({ viewport: { width: 1720, height: 1300 } });
+    const r = await ctx.newPage();
+    await r.clock.install();
+    await r.route('**/api/waiting', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ...board, fast_apply: true }),
+      }),
+    );
+    await r.goto(U, { waitUntil: 'load' });
+    await r.fill('#tasks-key', 'read-key-test');
+    await r.fill('#tasks-action-key', 'action-key-test');
+    await r.click('.tasks-key-save');
+    await r.waitForTimeout(1000);
+    const card = r.locator(`[data-item="${D}"]`);
+    await card.locator('[data-act="done"]').click();
+    await r.clock.runFor(9000);
+    await r.waitForTimeout(500);
+    ok(
+      (await card.innerText()).includes('Sent. Usually applies within a minute.'),
+      '12 "Usually applies within a minute" only with fast_apply',
+    );
+    await ctx.close();
+  }
+
+  // 13. "Changed today": folded with its count, and a Put back that posts
+  // exactly one restore with the right undo id.
+  const filed = posts().find(({ body }) => body.item_id === old[1] && body.action === 'file').body;
+  const history = [
+    { id: 'undo-done', item_id: '00000000000000000000000010', action: 'done', title: 'the finished task', done_at: Math.floor(Date.now() / 1000) - 600, restorable: true, restore: null },
+    { id: filed.id, item_id: filed.item_id, action: 'file', title: 'the filed note', done_at: 1765840000, restorable: true, restore: null },
+    { id: 'undo-no', item_id: '00000000000000000000000012', action: 'no', title: 'the refused ask', done_at: 1765830000, restorable: false, restore: null },
+    { id: 'undo-queued', item_id: '00000000000000000000000013', action: 'later', title: 'moving back', done_at: 1765820000, restorable: true, restore: { state: 'queued', result: '' } },
+    { id: 'undo-applied', item_id: '00000000000000000000000014', action: 'done', title: 'already back', done_at: 1765810000, restorable: true, restore: { state: 'applied', result: '' } },
+    { id: 'undo-failed', item_id: '00000000000000000000000015', action: 'done', title: 'could not', done_at: 1765800000, restorable: true, restore: { state: 'failed', result: 'a conversation is working on this' } },
+  ];
+  const histBody = JSON.stringify({ ...board, history, history_more: 3, can_restore: true });
+  const hctx = await b.newContext({ viewport: { width: 1720, height: 1300 } });
+  const h = await hctx.newPage();
+  await h.clock.install();
+  await h.route('**/api/waiting', async (route) => {
+    // Keep the fixture's actual actions. Add history as a newer server would.
+    const response = await route.fetch();
+    const data = await response.json();
+    const restore = posts().find((x) => x.status === 200 && x.body.undo_id === filed.id);
+    const rows = history.map((row) => row.id === filed.id && restore
+      ? { ...row, restore: { state: restore.state, result: '' } } : row);
+    await route.fulfill({ response, json: { ...data, history: rows, history_more: 3, can_restore: true } });
+  });
+  await h.goto(U, { waitUntil: 'load' });
+  await h.fill('#tasks-key', 'read-key-test');
+  await h.fill('#tasks-action-key', 'action-key-test');
+  await h.click('.tasks-key-save');
+  await h.waitForTimeout(1000);
+  await h.locator('[data-group="old"] [data-role="group-toggle"]').click();
+  const filedCard = h.locator(`[data-item="${filed.item_id}"]`);
+  ok((await filedCard.innerText()).includes('Filed') && !(await filedCard.locator('[data-act]').count()),
+    '13 the filed card starts without actions');
+  const changed = h.locator('[data-group="changed"]');
+  ok((await changed.locator('[data-role="group-toggle"]').innerText()) === 'Changed today 6', '13 folded header shows the count');
+  ok((await changed.locator('[data-role="history-row"]').count()) === 0, '13 the group starts folded');
+  await changed.locator('[data-role="group-toggle"]').click();
+  const hrow = (undo) => changed.locator('[data-undo="' + undo + '"]');
+  const htext = async (undo) => (await hrow(undo).innerText()).replace(/\n+/g, ' | ');
+  ok(
+    (await htext('undo-done')).includes('the finished task') &&
+      (await htext('undo-done')).includes('Marked done') &&
+      (await hrow('undo-done').locator('.tasks-age').innerText()) === '10 min ago',
+    '13 a row shows its title, action and age',
+  );
+  ok((await htext(filed.id)).includes('Filed'), '13 Filed');
+  ok((await htext('undo-no')).includes('Answered no'), '13 Answered no');
+  ok((await hrow('undo-done').locator('[data-act="restore"]').count()) === 1, '13 Put back on a restorable row');
+  ok((await hrow('undo-no').locator('[data-act="restore"]').count()) === 0, '13 no Put back on a row that cannot be restored');
+  ok((await htext('undo-queued')).includes('Putting back...') && (await hrow('undo-queued').locator('[data-act]').count()) === 0, '13 a queued restore says Putting back');
+  ok((await htext('undo-applied')).includes('Put back') && (await hrow('undo-applied').locator('[data-act]').count()) === 0, '13 an applied restore says Put back, no button');
+  ok((await htext('undo-failed')).includes('a conversation is working on this') && (await hrow('undo-failed').locator('[data-act]').count()) === 0, '13 a failed restore shows the message, no button');
+  ok((await changed.innerText()).includes('3 older changes not shown'), '13 history_more is shown');
+  const n13 = posts().length;
+  await hrow('undo-done').locator('[data-act="restore"]').click();
+  await h.clock.runFor(4000);
+  await hrow('undo-done').locator('[data-role="undo"]').click();
+  await h.clock.runFor(9000);
+  await h.waitForTimeout(300);
+  ok(posts().length === n13, '13 Undo within 8 s sends nothing');
+  await hrow(filed.id).locator('[data-act="restore"]').click();
+  const restoreKey = 'restore:' + filed.id;
+  const savedRestore = await h.evaluate((key) =>
+    JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending'))[key], restoreKey);
+  await finishUndo(h);
+  const restores = posts().slice(n13);
+  ok(
+    restores.length === 1 && restores[0].status === 200 && restores[0].body.action === 'restore' &&
+      restores[0].body.undo_id === filed.id && restores[0].body.item_id === filed.item_id &&
+      restores[0].body.id === savedRestore?.id,
+    '13 one POST with action restore and the right undo id',
+  );
+  const sentRestore = () => h.evaluate((key) =>
+    JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending'))['sent:' + key], restoreKey);
+  ok((await sentRestore())?.id === savedRestore?.id && (await htext(filed.id)).includes('Putting back...'),
+    '13 accepted restore keeps the same id while waiting for history');
+  await reload(h);
+  ok((await hrow(filed.id).locator('.tasks-result').allInnerTexts()).join('') === 'Putting back...' &&
+    !(await filedCard.locator('[data-act]').count()), '13 queued restore keeps the card closed');
+  await h.request.get(U + '/api/waiting/actions/seen?id=' + restores[0].body.id + '&state=applied');
+  await h.clock.runFor(5500);
+  await filedCard.locator('[data-act="file"]:enabled').waitFor({ timeout: 5000 });
+  ok((await hrow(filed.id).locator('.tasks-result').allInnerTexts()).join('') === 'Put back' &&
+    !(await sentRestore()) && !(await hrow(filed.id).locator('[data-act]').count()) && posts().length === n13 + 1 &&
+    (await filedCard.locator('[data-act="keep"]:enabled').isVisible()),
+    '13 applied restore clears Putting back and returns the card buttons without reposting');
+  await hctx.close();
+
+  // No action key: the group still lists the changes, but with no buttons.
+  {
+    const ctx = await b.newContext({ viewport: { width: 1720, height: 1300 } });
+    const r = await ctx.newPage();
+    await r.clock.install();
+    await r.route('**/api/waiting', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: histBody }),
+    );
+    await r.goto(U, { waitUntil: 'load' });
+    await r.fill('#tasks-key', 'read-key-test');
+    await r.click('.tasks-key-save');
+    await r.waitForTimeout(1000);
+    await r.locator('[data-group="changed"] [data-role="group-toggle"]').click();
+    ok((await r.locator('[data-group="changed"] [data-role="history-row"]').count()) === history.length &&
+      (await r.locator('[data-group="changed"] [data-act]').count()) === 0, '13 no action key means no buttons');
+    await ctx.close();
+  }
+
+  // A 409 from the server shows its message on the row.
+  {
+    const ctx = await b.newContext({ viewport: { width: 1720, height: 1300 } });
+    const r = await ctx.newPage();
+    await r.clock.install();
+    await r.route('**/api/waiting', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: histBody }),
+    );
+    await r.route('**/api/waiting/action', (route) =>
+      route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'changed again since: not put back' }) }),
+    );
+    await r.goto(U, { waitUntil: 'load' });
+    await r.fill('#tasks-key', 'read-key-test');
+    await r.fill('#tasks-action-key', 'action-key-test');
+    await r.click('.tasks-key-save');
+    await r.waitForTimeout(1000);
+    await r.locator('[data-group="changed"] [data-role="group-toggle"]').click();
+    const refused = r.locator('[data-undo="undo-done"]');
+    await refused.locator('[data-act="restore"]').click();
+    await r.clock.runFor(9000);
+    await r.waitForTimeout(500);
+    ok((await refused.innerText()).includes('changed again since: not put back'), '13 a 409 shows the server message on the row');
+    await ctx.close();
+  }
+
+  // 14. "Do next" ledger rows show the "You:" line and the card's buttons, and
+  // a tap in one place shows on the other. Git rows have no buttons.
+  {
+    const d = await open(1720, 1300);
+    const strip = d.locator('#tasks-next-list .tasks-next-item');
+    ok((await strip.count()) === 2, '14 Do next lists the ledger row and the git row');
+    const ledger = strip.filter({ hasText: 'pay the invoice' });
+    const git = strip.filter({ hasText: 'ready pr 1' });
+    ok((await ledger.locator('.tasks-next-line').innerText()) === 'You: ' + board.groups['needs-you'][0].next, '14 the ledger row shows its You: line');
+    const stripActs = await ledger.locator('[data-act]:visible:enabled').evaluateAll((els) => els.map((e) => e.dataset.act).sort());
+    const cardActs = await d
+      .locator('[data-group="needs-you"] [data-item]')
+      .first()
+      .locator('[data-act]:visible:enabled')
+      .evaluateAll((els) => els.map((e) => e.dataset.act).sort());
+    ok(stripActs.length > 0 && JSON.stringify(stripActs) === JSON.stringify(cardActs), '14 Do next shows the same buttons as the card');
+    ok((await git.count()) === 1 && (await git.locator('[data-act]').count()) === 0 && (await git.locator('.tasks-next-line').count()) === 0, '14 a git row has no buttons and no You: line');
+    const item = d.locator('[data-group="needs-you"] [data-item]').first();
+    await ledger.locator('[data-act="done"]').click();
+    ok((await item.innerText()).includes('Queued: done'), '14 a tap in Do next shows the queued state on the card');
+    await item.locator('[data-role="undo"]').click();
+    await d.clock.runFor(9000);
+    await item.locator('[data-act="later"]').click();
+    ok((await ledger.innerText()).includes('Queued: later'), '14 a tap on the card shows the queued state in Do next');
+    await d.context().close();
+  }
+
+  // 15. Sizes: the new buttons and text clear the floors, and a phone wraps
+  // them without scrolling sideways.
+  {
+    const s = await open(1720, 1300);
+    await s.route('**/api/waiting', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: histBody }),
+    );
+    await s.reload({ waitUntil: 'load' });
+    await s.waitForTimeout(900);
+    await s.locator('[data-group="changed"] [data-role="group-toggle"]').click();
+    for (const width of [1720, 400]) {
+      await s.setViewportSize({ width, height: 860 });
+      const sizes = await s.evaluate(() => {
+        const changed = document.querySelector('[data-group="changed"]');
+        const next = document.querySelector('#tasks-next-list');
+        const buttons = [...changed.querySelectorAll('button'), ...next.querySelectorAll('button')].filter((el) => !el.hidden);
+        const labels = [...changed.querySelectorAll('.tasks-title,.tasks-age,p'), ...next.querySelectorAll('.tasks-next-line,.tasks-next-label')];
+        return {
+          height: Math.min(...buttons.map((el) => el.getBoundingClientRect().height)),
+          font: Math.min(...buttons.concat(labels).map((el) => parseFloat(getComputedStyle(el).fontSize))),
+          restore: changed.querySelectorAll('[data-act="restore"]').length,
+          next: next.querySelectorAll('[data-act]').length,
+        };
+      });
+      ok(sizes.restore === 2 && sizes.next > 0 && sizes.height >= 44 && sizes.font >= 18,
+        '15 history and Do next at ' + width + ' px: ' + JSON.stringify(sizes));
+    }
+    const item = s.locator('#tasks-next-list .tasks-next-item').first();
+    const placed = await item.evaluate((el) => {
+      const nameEl = el.querySelector('.tasks-title');
+      const buttonEl = el.querySelector('[data-act]');
+      if (!nameEl || !buttonEl) {
+        return { nameBottom: 0, buttonTop: 0, buttonH: 0 };
+      }
+      return {
+        nameBottom: nameEl.getBoundingClientRect().bottom,
+        buttonTop: buttonEl.getBoundingClientRect().top,
+        buttonH: buttonEl.getBoundingClientRect().height,
+      };
+    });
+    ok(
+      placed.buttonH >= 44 && placed.buttonTop >= placed.nameBottom - 1,
+      '15 at 400 px the buttons wrap under the name (' + placed.buttonTop + ' vs ' + placed.nameBottom + ', ' + placed.buttonH + ' px)',
+    );
+    const scroll = await s.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    ok(!scroll, '15 at 400 px nothing scrolls sideways');
+    await s.context().close();
+  }
 }

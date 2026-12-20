@@ -118,6 +118,12 @@
   const TASKS_UNDO_ARM_MS = 600;
   // A "sent" record older than this is dropped even if the server never reports it.
   const TASKS_SENT_MAX_MS = 24 * 60 * 60 * 1000;
+  // One scheduler for the board fetch (A5): fast while a send is still waiting
+  // to be applied, the usual pace otherwise. The fast window is an absolute
+  // deadline from the newest saved "sent" entry, so a reload keeps it.
+  const TASKS_POLL_FAST_MS = 5000;
+  const TASKS_POLL_MS = 30000;
+  const TASKS_FAST_WINDOW_MS = 2 * 60 * 1000;
   const TASKS_NOTE_MAX = 280;
   // Buttons only in these two groups, and only these actions (U4).
   const TASKS_ACTIONS = {
@@ -129,6 +135,26 @@
       { act: 'keep', label: 'Keep' }, { act: 'file', label: 'File' }, { act: 'done', label: 'Done' }
     ]
   };
+  // What a card says after the POST (A5). The fast wording only while the
+  // server reports a fast worker; an old answer without the key reads as today.
+  function tasksSentText(board) {
+    return board && board.fast_apply === true
+      ? 'Sent. Usually applies within a minute.'
+      : 'Sent. Applies within 5 minutes.';
+  }
+
+  // What a "Changed today" row says was done (B3). The same words the card
+  // shows, plus the two it never needs to spell out.
+  const TASKS_HISTORY_TEXT = {
+    done: 'Marked done',
+    no: 'Answered no',
+    later: 'Moved to Later',
+    file: 'Filed',
+    yes: 'Answered yes',
+    reply: 'Answer sent',
+    keep: 'Kept'
+  };
+
   const TASKS_RESULT_TEXT = {
     done: 'Marked done',
     yes: 'Answered yes: a Claude will pick it up',
@@ -166,6 +192,7 @@
   let tasksLastBoard = null;
   let tasksInFlight = false;
   let tasksStopped = false;
+  let actionKeyRejected = false;
   let tasksOpen = loadTasksOpen();
   // One entry per card+action: {id, body, due} while the 8 s Undo window is
   // open, {id, body} once the POST is due. Saved to localStorage before any
@@ -174,6 +201,8 @@
   // for that id whose state is not queued, or for 24 h.
   let tasksPending = loadTasksPending();
   let tasksUndoTimer = null;
+  // The one board-fetch timer (A5). Replaced, never stacked.
+  let tasksPollTimer = null;
   let tasksGeneration = 0;
   const tasksCancelFailed = new Set();
   // A 4xx message kept on its card until the next tap replaces it (U4).
@@ -1362,6 +1391,7 @@
 
   function storeActionKey(value) {
     window.localStorage.setItem(TASKS_ACTION_KEY_NAME, value);
+    actionKeyRejected = false;
   }
 
   function clearActionKey() {
@@ -1477,8 +1507,9 @@
     dom.tasksCounts.hidden = true;
     dom.tasksCounts.textContent = parts.join(' · ');
     dom.tasksStatus.hidden = false;
-    dom.tasksStatus.textContent =
-      'Waiting on you: ' + ready + ' ready, ' + blocked + ' blocked, ' + look + ' to look at';
+    dom.tasksStatus.textContent = actionKeyRejected && !readActionKey()
+      ? 'Action key was not accepted and has been cleared. Enter it again.'
+      : 'Waiting on you: ' + ready + ' ready, ' + blocked + ' blocked, ' + look + ' to look at';
   }
 
   function tasksScanLine(board) {
@@ -1850,16 +1881,16 @@
     return found;
   }
 
-  // The server has a row for this id whose state is no longer queued: the
-  // "sent" record has done its job (U4).
-  function tasksServerHas(board, id) {
-    const actions = Array.isArray(board && board.actions) ? board.actions : [];
-    for (const action of actions) {
-      if (action && action.id === id && action.state && action.state !== 'queued') {
-        return true;
-      }
+  // Restores are reported only in history, under the original action id.
+  function tasksServerHas(board, entry) {
+    const history = Array.isArray(board?.history) ? board.history : [];
+    if (entry.action === 'restore') {
+      const restore = history.find((row) => row?.id === entry.undo)?.restore;
+      return restore?.state === 'applied' || restore?.state === 'failed';
     }
-    return false;
+    const actions = Array.isArray(board?.actions) ? board.actions : [];
+    return actions.some((row) => row?.id === entry.id && row.state && row.state !== 'queued') ||
+      history.some((row) => row?.id === entry.id);
   }
 
   // Drop a "sent" record once the server reports its row, or after 24 h.
@@ -1871,7 +1902,7 @@
       if (!entry || entry.sent !== true) {
         continue;
       }
-      if (!isFiniteNum(entry.at) || now - entry.at >= TASKS_SENT_MAX_MS || tasksServerHas(board, entry.id)) {
+      if (!isFiniteNum(entry.at) || now - entry.at >= TASKS_SENT_MAX_MS || tasksServerHas(board, entry)) {
         delete tasksPending[key];
         changed = true;
       }
@@ -1887,8 +1918,23 @@
     return entry && entry.sent === true ? entry : null;
   }
 
+  // A restore is keyed by the action it undoes, not by the item: a card's own
+  // pending entry lives under `item_id:action` and the two must never collide.
+  // Every other action keeps the `item_id:action` key (U4).
   function tasksPendingKey(row, act) {
-    return row.id + ':' + act;
+    return act === 'restore' ? 'restore:' + row.id : row.id + ':' + act;
+  }
+
+  // The same key from a saved body. A restore's body carries `undo_id`; the
+  // row form above carries it as `row.id`. Both spellings name one entry.
+  function tasksEntryKey(body) {
+    return body.action === 'restore' ? 'restore:' + body.undo_id : body.item_id + ':' + body.action;
+  }
+
+  // Where a refusal is shown: on the history row for a restore (keyed by the
+  // undone action), on the card for everything else.
+  function tasksNoticeKey(body) {
+    return body.action === 'restore' ? body.undo_id : body.item_id;
   }
 
   function tasksNewId() {
@@ -1919,8 +1965,11 @@
     if (existing && existing.id) {
       return existing;
     }
-    // `note` is always a string: "" when the action has none (U4).
-    const body = { id: tasksNewId(), item_id: row.id, action: act, note: note || '' };
+    // `note` is always a string: "" when the action has none (U4). A restore
+    // carries the action it undoes instead of a note (B2, B3).
+    const body = act === 'restore'
+      ? { id: tasksNewId(), item_id: row.item_id, action: 'restore', undo_id: row.id }
+      : { id: tasksNewId(), item_id: row.id, action: act, note: note || '' };
     const now = Date.now();
     tasksPending[key] = { id: body.id, body: body, due: now + TASKS_UNDO_MS, at: now, tapped: now };
     if (!rememberTasksPending()) {
@@ -1953,14 +2002,20 @@
     }
   }
 
-  // The POST was accepted. Keep a "sent" record, keyed by the item id, until
-  // the server's `actions` list reports this id in a state other than queued,
-  // or 24 h pass (U4). The pending entry is what goes.
+  // The POST was accepted. Keep a "sent" record until the server reports this
+  // id in a state other than queued, or 24 h pass (U4). A card's record is
+  // keyed by the item; a restore's by the action it undoes, so it shows on the
+  // history row and never hides the card's buttons (B3).
+  function tasksSentKey(body) {
+    return body.action === 'restore' ? 'sent:restore:' + body.undo_id : 'sent:' + body.item_id;
+  }
+
   function tasksMarkSent(entry) {
     const item = entry.body.item_id;
-    delete tasksPending[item + ':' + entry.body.action];
-    tasksPending['sent:' + item] = {
-      sent: true, id: entry.id, item: item, action: entry.body.action, at: Date.now()
+    delete tasksPending[tasksEntryKey(entry.body)];
+    tasksPending[tasksSentKey(entry.body)] = {
+      sent: true, id: entry.id, item: item, action: entry.body.action, at: Date.now(),
+      undo: entry.body.undo_id || ''
     };
     rememberTasksPending();
   }
@@ -1997,7 +2052,7 @@
     if (sent && !(server && server.id === sent.id && server.state && server.state !== 'queued')) {
       // The POST succeeded. Buttons stay hidden until the server reports a
       // row for this id that is no longer queued (U4).
-      slot.appendChild(createEl('p', 'tasks-result', 'Sent. Applies within 5 minutes.'));
+      slot.appendChild(createEl('p', 'tasks-result', tasksSentText(board)));
       return;
     }
     if (server && server.state === 'applied') {
@@ -2005,7 +2060,7 @@
       return;
     }
     if (server && server.state === 'queued') {
-      slot.appendChild(createEl('p', 'tasks-result', 'Sent. Applies within 5 minutes.'));
+      slot.appendChild(createEl('p', 'tasks-result', tasksSentText(board)));
       return;
     }
     if (tasksNotice[row.id]) {
@@ -2164,7 +2219,7 @@
         const stored = loadTasksPending(null);
         if (!stored) {
           if (tasksDropPending(key, candidate)) {
-            tasksNotice[candidate.body.item_id] = 'Could not save this tap: try again';
+            tasksNotice[tasksNoticeKey(candidate.body)] = 'Could not save this tap: try again';
           }
           continue;
         }
@@ -2180,7 +2235,7 @@
         const actionKey = readActionKey();
         if (expired || !actionKey || !rememberTasksPending()) {
           if (tasksDropPending(key, entry)) {
-            tasksNotice[entry.body.item_id] = expired ? 'Not sent: try again' : 'Could not save this tap: try again';
+            tasksNotice[tasksNoticeKey(entry.body)] = expired ? 'Not sent: try again' : 'Could not save this tap: try again';
           }
           continue;
         }
@@ -2383,6 +2438,20 @@
         item.appendChild(createEl('span', 'tasks-next-place', place));
       }
       item.appendChild(createEl('span', 'tasks-next-why', words));
+      // A ledger row shows its "You:" line and, when its card would have
+      // buttons, the same button row, drawn by the same function from the same
+      // state. Git rows get neither (C1).
+      if (row.kind === 'ledger' && typeof row.next === 'string' && row.next) {
+        const next = createEl('p', 'tasks-next-line');
+        next.appendChild(createEl('span', 'tasks-next-label', 'You:'));
+        next.appendChild(document.createTextNode(' ' + row.next));
+        item.appendChild(next);
+      }
+      if (row.kind === 'ledger' && (row.group === 'needs-you' || row.group === 'old')) {
+        const actions = createEl('div', 'tasks-actions');
+        renderTasksActions(board, row, actions);
+        item.appendChild(actions);
+      }
       dom.tasksNextList.appendChild(item);
     }
     dom.tasksNext.hidden = dom.tasksNextList.childNodes.length === 0;
@@ -2496,7 +2565,7 @@
   // next refresh retries the same id (U4).
   async function tasksPostAction(entry, key) {
     const generation = tasksGeneration;
-    const pendingKey = entry.body.item_id + ':' + entry.body.action;
+    const pendingKey = tasksEntryKey(entry.body);
     const current = () => {
       if (generation !== tasksGeneration) return false;
       tasksPending = loadTasksPending();
@@ -2525,11 +2594,11 @@
       if (!current()) return;
       if (resp.status === 401) {
         clearActionKey();
+        actionKeyRejected = true;
         tasksDropPending(pendingKey, entry);
         if (tasksLastBoard) {
           renderTasks(tasksLastBoard);
         }
-        tasksMessage('Action key was not accepted and has been cleared. Enter it again.');
         return;
       }
       if (resp.status >= 400 && resp.status < 500) {
@@ -2538,7 +2607,7 @@
         const message = await tasksErrorText(resp);
         if (!current()) return;
         tasksDropPending(pendingKey, entry);
-        tasksNotice[entry.body.item_id] = message;
+        tasksNotice[tasksNoticeKey(entry.body)] = message;
         tasksMessage(message);
         if (tasksLastBoard) {
           renderTasks(tasksLastBoard);
@@ -2551,6 +2620,7 @@
         return;
       }
       tasksMarkSent(entry);
+      tasksSchedulePoll();
       if (tasksLastBoard) {
         renderTasks(tasksLastBoard);
       }
@@ -2560,6 +2630,118 @@
     } finally {
       window.clearTimeout(timeoutId);
     }
+  }
+
+  // "how long ago" from the server's done_at, in the same words as the cards.
+  function tasksHistoryAge(entry) {
+    if (!isFiniteNum(entry.done_at)) {
+      return 'some time ago';
+    }
+    return formatAge(Math.max(0, Date.now() / 1000 - entry.done_at));
+  }
+
+  // What the restore has reached, in the words the plan names (B3). A queued
+  // restore still in its Undo window is drawn by the shared pending flow.
+  function tasksRestoreLine(entry, restore) {
+    if (restore.state === 'queued') {
+      return { text: 'Putting back...', bad: false };
+    }
+    if (restore.state === 'applied') {
+      return { text: 'Put back', bad: false };
+    }
+    if (restore.state === 'failed') {
+      const message = typeof restore.result === 'string' && restore.result
+        ? restore.result
+        : 'Not put back';
+      return { text: message, bad: true };
+    }
+    return null;
+  }
+
+  // One "Changed today" row: title, what was done, how long ago, and a Put
+  // back button only while the change can still be undone (B3).
+  function renderHistoryRow(board, entry) {
+    const row = createEl('article', 'tasks-row');
+    row.setAttribute('data-role', 'history-row');
+    if (typeof entry.id === 'string') {
+      row.setAttribute('data-undo', entry.id);
+    }
+    const top = createEl('div', 'tasks-row-top');
+    top.appendChild(createEl('span', 'tasks-title',
+      typeof entry.title === 'string' && entry.title ? entry.title : 'Untitled'));
+    top.appendChild(createEl('span', 'tasks-age', tasksHistoryAge(entry)));
+    row.appendChild(top);
+    row.appendChild(createEl('p', 'tasks-history-action',
+      TASKS_HISTORY_TEXT[entry.action] || 'Changed'));
+
+    const slot = createEl('div', 'tasks-actions');
+    const restore = entry.restore && typeof entry.restore === 'object' ? entry.restore : null;
+    const line = restore ? tasksRestoreLine(entry, restore) : null;
+    if (line) {
+      slot.appendChild(createEl('p', 'tasks-result' + (line.bad ? ' is-bad' : ''), line.text));
+      row.appendChild(slot);
+      return row;
+    }
+    if (typeof entry.id === 'string' && tasksNotice[entry.id]) {
+      slot.appendChild(createEl('p', 'tasks-result is-bad', tasksNotice[entry.id]));
+    }
+    // The button uses the same pending flow as every card button. Its pending
+    // entry is keyed restore:<undo id>, and the row stands in for the card.
+    const pending = typeof entry.id === 'string' ? tasksPending[tasksPendingKey(entry, 'restore')] : null;
+    const sent = typeof entry.id === 'string' ? tasksPending['sent:restore:' + entry.id] : null;
+    if (pending) {
+      tasksShowPending(entry, pending, slot);
+    } else if (sent && sent.sent === true) {
+      // The POST was accepted. The button stays hidden until the server reports
+      // the restore, the same rule a card follows (B3).
+      slot.appendChild(createEl('p', 'tasks-result', 'Putting back...'));
+    } else if (entry.restorable === true && readActionKey() && !restore) {
+      const button = tasksActButton('restore', 'Put back');
+      button.addEventListener('click', () => tasksTap(entry, 'restore', null));
+      const box = createEl('div', 'tasks-buttons');
+      box.appendChild(button);
+      slot.appendChild(box);
+    }
+    row.appendChild(slot);
+    return row;
+  }
+
+  // "Changed today N", folded like the other groups, after "Waiting on you".
+  // Absent when the server sends no history, so an old answer renders as today.
+  function renderTasksHistory(board) {
+    const history = Array.isArray(board && board.history) ? board.history : [];
+    const rows = history.filter((entry) => entry && typeof entry === 'object');
+    if (rows.length === 0) {
+      return null;
+    }
+    const section = createEl('section', 'tasks-group');
+    section.setAttribute('data-group', 'changed');
+    const open = tasksOpen['group:changed'] === true;
+    // The count stays the last word, like every other group header: the browser
+    // check reads each header's last word as its number.
+    const header = createEl('button', 'tasks-group-toggle', 'Changed today ' + rows.length);
+    header.type = 'button';
+    header.setAttribute('data-role', 'group-toggle');
+    header.setAttribute('aria-expanded', open ? 'true' : 'false');
+    header.addEventListener('click', () => {
+      tasksOpen['group:changed'] = tasksOpen['group:changed'] !== true;
+      rememberTasksOpen();
+      renderTasks(tasksLastBoard);
+    });
+    section.appendChild(header);
+    if (!open) {
+      return section;
+    }
+    const list = createEl('div', 'tasks-rows');
+    for (const entry of rows) {
+      list.appendChild(renderHistoryRow(board, entry));
+    }
+    const more = isFiniteNum(board.history_more) ? board.history_more : 0;
+    if (more > 0) {
+      list.appendChild(createEl('p', 'tasks-history-more', more + ' older changes not shown'));
+    }
+    section.appendChild(list);
+    return section;
   }
 
   function renderTasks(board) {
@@ -2582,10 +2764,41 @@
         dom.tasksGroups.appendChild(section);
         shown += 1;
       }
+      if (spec.id === 'needs-you') {
+        const changed = renderTasksHistory(board);
+        if (changed) {
+          dom.tasksGroups.appendChild(changed);
+          shown += 1;
+        }
+      }
     }
     if (shown === 0) {
       dom.tasksGroups.appendChild(createEl('p', 'empty-state', 'Nothing is waiting on you.'));
     }
+  }
+
+  // renderTasks prunes completed sends. Keep the saved deadline across reloads.
+  function tasksWaitingSend() {
+    const now = Date.now();
+    return Object.values(tasksPending).some((entry) =>
+      entry?.sent === true && isFiniteNum(entry.at) && now - entry.at < TASKS_FAST_WINDOW_MS);
+  }
+
+  // One timer for the board fetch (A5): 5 s while a send younger than 2 minutes
+  // is not yet applied or failed in the server's answer, 30 s otherwise. Each
+  // fetch re-arms it, so the pace changes the moment the answer arrives.
+  function tasksSchedulePoll() {
+    if (tasksPollTimer !== null) {
+      window.clearTimeout(tasksPollTimer);
+    }
+    const fast = tasksWaitingSend();
+    const wait = fast ? TASKS_POLL_FAST_MS : TASKS_POLL_MS;
+    const generation = tasksGeneration;
+    tasksPollTimer = window.setTimeout(() => {
+      if (generation !== tasksGeneration) return;
+      tasksPollTimer = null;
+      fetchWaiting();
+    }, wait);
   }
 
   async function fetchWaiting() {
@@ -2595,6 +2808,7 @@
     const key = readTasksKey();
     if (!key) {
       showTasksKeyForm('Enter the read key to see your tasks.');
+      tasksSchedulePoll();
       return;
     }
     const generation = tasksGeneration;
@@ -2636,7 +2850,10 @@
       tasksMessage('Waiting board unavailable');
     } finally {
       window.clearTimeout(timeoutId);
-      if (generation === tasksGeneration) tasksInFlight = false;
+      if (generation === tasksGeneration) {
+        tasksInFlight = false;
+        tasksSchedulePoll();
+      }
     }
   }
 
@@ -2673,6 +2890,7 @@
       tasksPending = loadTasksPending();
       if (tasksLastBoard) {
         renderTasks(tasksLastBoard);
+        tasksSchedulePoll();
         tasksArmUndo();
       }
     }
@@ -2700,10 +2918,13 @@
     tasksGeneration++;
     window.clearTimeout(tasksUndoTimer);
     tasksUndoTimer = null;
+    window.clearTimeout(tasksPollTimer);
+    tasksPollTimer = null;
     tasksLastBoard = null;
     tasksInFlight = false;
     tasksStopped = true;
     tasksPending = {};
+    actionKeyRejected = false;
     tasksCancelFailed.clear();
     for (const key of Object.keys(tasksNotice)) delete tasksNotice[key];
     for (const key of Object.keys(tasksOpen)) {
@@ -2833,6 +3054,5 @@
   fetchSummary();
   fetchWaiting();
   window.setInterval(fetchSummary, POLL_MS);
-  window.setInterval(fetchWaiting, POLL_MS);
   window.setInterval(updateRefreshTicker, TICK_MS);
 })();

@@ -77,6 +77,7 @@ plans = {
         'systemctl --user daemon-reload; systemctl --user enable --now usage-collector.timer'],
     ('collector',True): [
         'systemctl --user disable --now usage-collector.timer; systemctl --user stop usage-collector.service',
+        'systemctl --user disable --now usage-waiting-actions.service and remove its unit',
         'systemctl --user disable --now usage-waiting.timer; systemctl --user stop usage-waiting.service',
         'systemctl --user disable --now usage-waiting-nudge.timer; systemctl --user stop usage-waiting-nudge.service',
         'remove managed user units; systemctl --user daemon-reload',
@@ -92,6 +93,7 @@ plans = {
 }
 if args.enable_actions:
     plans[('server',False)].insert(0, 'validate action settings and update existing server config')
+    plans[('collector',False)].append('install user unit and run systemctl --user enable --now usage-waiting-actions.service')
     plans[('collector',False)].append('provision action-key and worker-token (0600); set worker_token_file in waiting.json')
 if args.dry_run:
     print('DRY RUN: '+part+(' uninstall' if args.action else ' install'))
@@ -215,6 +217,7 @@ if part == 'server':
 elif part == 'collector':
     service=user_units/'usage-collector.service'; timer=user_units/'usage-collector.timer'
     waiting_service=user_units/'usage-waiting.service'; waiting_timer=user_units/'usage-waiting.timer'
+    actions_service=user_units/'usage-waiting-actions.service'
     nudge_service=user_units/'usage-waiting-nudge.service'; nudge_timer=user_units/'usage-waiting-nudge.timer'
     if args.action:
         remove_unit('usage-collector.timer',('disable','--now'),user=True)
@@ -223,6 +226,8 @@ elif part == 'collector':
         remove_unit('usage-waiting.service',('stop',),user=True)
         remove_unit('usage-waiting-nudge.timer',('disable','--now'),user=True)
         remove_unit('usage-waiting-nudge.service',('stop',),user=True)
+        remove_unit(actions_service.name,('disable','--now'),user=True)
+        actions_service.unlink(missing_ok=True)
         service.unlink(missing_ok=True); timer.unlink(missing_ok=True)
         waiting_service.unlink(missing_ok=True); waiting_timer.unlink(missing_ok=True)
         nudge_service.unlink(missing_ok=True); nudge_timer.unlink(missing_ok=True)
@@ -272,10 +277,14 @@ elif part == 'collector':
                      'usage-waiting.service','usage-waiting.timer',
                      'usage-waiting-nudge.service','usage-waiting-nudge.timer'):
             shutil.copyfile(source/'systemd'/name,user_units/name)
+        if args.enable_actions:
+            shutil.copyfile(source/'systemd'/actions_service.name,actions_service)
         result=run(sys.executable,str(user_code/'collector.py'),'--dry-run',capture=True)
         payload=json.loads(result.stdout)
         print(f'Payload: {len(result.stdout.encode())} bytes; models: '+', '.join(r['model'] for r in payload['by_model']))
         run('systemctl','--user','daemon-reload'); run('systemctl','--user','enable','--now','usage-collector.timer')
+        if args.enable_actions:
+            run('systemctl','--user','enable','--now',actions_service.name)
 else:
     import ast
     entries=ast.literal_eval(run('gsettings','get','org.cinnamon','enabled-applets',capture=True).stdout.replace('@as ',''))

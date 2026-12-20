@@ -1200,7 +1200,7 @@ def _load_state(state_dir):
 
 
 def _save_state(state_dir, state):
-    Path(state_dir).mkdir(parents=True, exist_ok=True)
+    Path(state_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
     target = Path(state_dir) / 'state.json'
     with tempfile.NamedTemporaryFile(mode='w', dir=state_dir, delete=False) as temporary:
         json.dump(state, temporary)
@@ -1267,7 +1267,7 @@ def main(argv=None, now=None, env=None):
         try:
             fcntl.flock(config_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if not args.dry_run:
-                args.state_dir.mkdir(parents=True, exist_ok=True)
+                args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             if not args.dry_run or lock_path.exists():
                 lock_file = stack.enter_context(lock_path.open('r' if args.dry_run else 'a'))
                 fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1278,7 +1278,7 @@ def main(argv=None, now=None, env=None):
                 from . import waiting_actions
             else:
                 import waiting_actions
-            waiting_actions.apply(config, child_env(env))
+            waiting_actions.apply(config, child_env(env), args.state_dir)
         payload = scan(config, args.state_dir, now, env, persist=not args.dry_run)
         if args.dry_run:
             print(dumps(payload))

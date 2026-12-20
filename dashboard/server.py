@@ -36,6 +36,7 @@ class Store:
             raise ValueError('token_sha256 must be a SHA256 hex digest')
         if type(self.config['stale_minutes']) not in (int,float) or not 0 < self.config['stale_minutes'] < 100000:
             raise ValueError('invalid stale_minutes')
+        self.last_v2 = self.last_fast = None
         self.clock = clock; self.lock = threading.Lock()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -50,6 +51,8 @@ class Store:
                 CREATE TABLE IF NOT EXISTS actions(
                     id TEXT PRIMARY KEY, body_sha256 TEXT, item_id TEXT, lkind TEXT,
                     action TEXT, note TEXT, created_at INT, state TEXT, result TEXT, done_at INT);
+                CREATE TABLE IF NOT EXISTS action_meta(id TEXT PRIMARY KEY, title TEXT, undo_id TEXT);
+                CREATE INDEX IF NOT EXISTS action_undo ON action_meta(undo_id);
                 CREATE INDEX IF NOT EXISTS actions_created ON actions(created_at);
                 CREATE INDEX IF NOT EXISTS actions_state ON actions(state, created_at);
                 CREATE TABLE IF NOT EXISTS waiting(host TEXT PRIMARY KEY, received_at REAL, payload_json TEXT);
@@ -167,13 +170,35 @@ class Store:
                             (payload['host'], now, json.dumps(stored, allow_nan=False)))
 
     def _expire(self, now):
+        self.db.execute('DELETE FROM action_meta WHERE id IN (SELECT id FROM actions WHERE created_at < ?)',
+                        (now - 90 * 86400,))
         self.db.execute('DELETE FROM actions WHERE created_at < ?', (now - 90 * 86400,))
         self.db.execute("""UPDATE actions SET state='expired', note='', done_at=created_at+86400
                            WHERE state='queued' AND created_at < ?""", (now - 86400,))
 
+    @staticmethod
+    def _restorable(row):
+        return (row['action'] in ('file', 'later') or
+                (row['lkind'] == 'commitment' and row['action'] in ('done', 'no')))
+
+    def _can_restore(self, now):
+        return self.last_v2 is not None and now - self.last_v2 < 600
+
+    def _restore_target(self, data, now):
+        row = self.db.execute("""
+            SELECT item_id, lkind, action, title FROM actions LEFT JOIN action_meta USING(id)
+            WHERE id=? AND item_id=? AND state='applied' AND done_at BETWEEN ? AND ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM action_meta JOIN actions USING(id)
+                  WHERE undo_id=? AND action='restore' AND state IN ('queued','applied'))
+            """, (data['undo_id'], data['item_id'], now-86400, now, data['undo_id'])).fetchone()
+        if row and self._restorable(row):
+            return dict(row)
+
     def enqueue(self, data, digest):
-        now = int(self.clock())
         with self.lock, self.db:
+            clock = self.clock()
+            now = int(clock)
             self._expire(now)
             prior = self.db.execute('''SELECT body_sha256, id, item_id, action, state, result, created_at
                                        FROM actions WHERE id=?''', (data['id'],)).fetchone()
@@ -185,24 +210,46 @@ class Store:
             if self.db.execute('SELECT COUNT(*) FROM actions WHERE created_at > ?',
                                (now - 600,)).fetchone()[0] >= 30:
                 return 429, {'error': 'Too many changes. Try again in a few minutes.'}
-            row = self.db.execute('SELECT payload_json FROM waiting WHERE host=?',
-                                  (self.config['action_host'],)).fetchone()
-            items = json.loads(row[0])['items'] if row else []
-            target = next((item for item in items if item['kind'] == 'ledger'
-                           and item['id'] == data['item_id']), None)
-            if not target:
-                return 404, {'error': 'Task unavailable. Refresh the board.'}
+            if data['action'] == 'restore':
+                if not self._can_restore(clock):
+                    return 409, {'error': 'The rig is not ready for Put back yet'}
+                target = self._restore_target(data, now)
+                if not target:
+                    return 409, {'error': 'This change cannot be put back.'}
+                item_id = target['item_id']
+            else:
+                item_id = data['item_id']
+                row = self.db.execute('SELECT payload_json FROM waiting WHERE host=?',
+                                      (self.config['action_host'],)).fetchone()
+                items = json.loads(row[0])['items'] if row else []
+                target = next((item for item in items if item['kind'] == 'ledger'
+                               and item['id'] == item_id), None)
+                if not target:
+                    return 404, {'error': 'Task unavailable. Refresh the board.'}
             self.db.execute("""INSERT INTO actions VALUES (?,?,?,?,?,?,?,'queued','',NULL)""",
-                            (data['id'], digest, data['item_id'], target['lkind'], data['action'],
+                            (data['id'], digest, item_id, target['lkind'], data['action'],
                              data.get('note', ''), now))
+            self.db.execute('INSERT OR REPLACE INTO action_meta(id,title,undo_id) VALUES (?,?,?)',
+                            (data['id'], (target.get('title') or 'Task')[:120], data.get('undo_id')))
         return 200, {'ok': True, 'state': 'queued'}
 
-    def pull(self):
+    def pull(self, version2=False, fast=False):
         with self.lock, self.db:
-            self._expire(int(self.clock()))
-            return [dict(row) for row in self.db.execute("""
-                SELECT id, item_id, lkind, action, note FROM actions
-                WHERE state='queued' ORDER BY created_at, rowid LIMIT 10""")]
+            now = self.clock()
+            self._expire(int(now))
+            if version2:
+                self.last_v2 = now
+                if fast:
+                    self.last_fast = now
+            rows = self.db.execute("""
+                SELECT id, item_id, lkind, action, note, undo_id FROM actions LEFT JOIN action_meta USING(id)
+                WHERE state='queued' AND (action!='restore' OR ?)
+                ORDER BY created_at, actions.rowid LIMIT 10""", (version2,))
+            batch = [dict(row) for row in rows]
+            for row in batch:
+                if row['action'] != 'restore':
+                    del row['undo_id']
+            return batch
 
     def ack(self, results):
         now = int(self.clock())
@@ -211,6 +258,28 @@ class Store:
             self.db.executemany("""UPDATE actions SET state=?, result=?, done_at=?, note=''
                                    WHERE state='queued' AND id=?""",
                                 [(r['state'], r['result'], now, r['id']) for r in results])
+
+    def _history(self, now):
+        rows = self.db.execute("""
+            SELECT a.id, a.item_id, a.action, a.lkind, a.done_at, m.title,
+                   r.state, r.result, COUNT(*) OVER () AS total
+            FROM actions a LEFT JOIN action_meta m ON m.id=a.id
+            LEFT JOIN actions r ON r.rowid=(
+                SELECT MAX(x.rowid) FROM action_meta u JOIN actions x ON x.id=u.id
+                WHERE u.undo_id=a.id AND x.action='restore')
+            WHERE a.state='applied' AND a.done_at BETWEEN ? AND ?
+            ORDER BY a.done_at DESC, a.rowid DESC LIMIT 50""", (now-86400, now))
+        history = []
+        total = 0
+        for row in rows:
+            total = row['total']
+            restore = None
+            if row['state']:
+                restore = dict(state=row['state'], result=row['result'])
+            history.append(dict(id=row['id'], item_id=row['item_id'], action=row['action'],
+                                title=row['title'] or 'Task', done_at=row['done_at'],
+                                restorable=self._restorable(row), restore=restore))
+        return history, total - len(history)
 
     def waiting(self):
         now = self.clock()
@@ -223,11 +292,19 @@ class Store:
                 SELECT id, item_id, action, state, result, created_at FROM actions
                 WHERE rowid IN (
                     SELECT MAX(rowid) FROM actions
-                    WHERE created_at >= :since OR (state='expired' AND done_at >= :since)
+                    WHERE action!='restore'
+                      AND (created_at >= :since OR (state='expired' AND done_at >= :since))
                     GROUP BY item_id)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM action_meta m JOIN actions r ON r.id=m.id
+                    WHERE m.undo_id=actions.id AND r.action='restore' AND r.state='applied')
                 ORDER BY created_at DESC, rowid DESC''', {'since': int(now) - 86400})]
+            history, more = self._history(int(now))
+            fast = self.last_fast is not None and now - self.last_fast < 90
+            ready = self._can_restore(now)
         stored = [(row['received_at'], json.loads(row['payload_json'])) for row in rows]
-        return board.render(stored, now, can_act=core.actions_enabled(self.config), actions=actions)
+        return board.render(stored, now, can_act=core.actions_enabled(self.config), actions=actions,
+                            history=history, history_more=more, fast_apply=fast, can_restore=ready)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -300,7 +377,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._bearer_matches(store.config[key]):
             return self.reply(401, {'error': 'unauthorized'})
         if self.command == 'GET':
-            return self.reply(200, {'actions': store.pull()})
+            batch = store.pull(version2=self.headers.get_all('X-Worker-Version') == ['2'],
+                               fast=self.headers.get_all('X-Worker-Mode') == ['fast'])
+            return self.reply(200, {'actions': batch})
         if browser and (self.headers.get_all('Origin') != [store.config['public_origin']]
                         or self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['same-origin'])):
             return self.reply(403, {'error': 'Open the dashboard at its configured address.'})

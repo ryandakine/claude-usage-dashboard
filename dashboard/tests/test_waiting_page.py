@@ -111,6 +111,9 @@ def test_large_fixture_has_the_new_shape():
     assert any(row.get('next') and row.get('detail') for row in groups['needs-you'])
     assert '<script>' in groups['needs-you'][0]['title']
     assert '/home/' not in json.dumps(body)
+    # "Do next" lists one ledger row and one git row, so the browser check can
+    # tell them apart (plan test 14).
+    assert [entry['why'] for entry in body['next']] == ['overdue', 'pr-ready']
 
 
 def test_page_has_the_collapse_and_the_action_handlers():
@@ -133,6 +136,18 @@ def test_page_has_the_collapse_and_the_action_handlers():
     assert 'min-height: 44px' in css
     assert '@media (max-width: 599px)' in css
     assert 'Add action key' in app
+
+
+def test_only_applied_restore_removes_its_original_action(monkeypatch):
+    original = {'id': 'original', 'item_id': 'item', 'action': 'file'}
+    other = {'id': 'other', 'item_id': 'item', 'action': 'keep'}
+    restore = {'id': 'restore', 'item_id': 'item', 'action': 'restore', 'undo_id': 'original'}
+    log = [{'body': body, 'state': 'applied'} for body in (original, other, restore)]
+    monkeypatch.setattr(serve_waiting_page, 'read_action_log', lambda: log)
+    for state in ('queued', 'failed', 'applied'):
+        log[-1]['state'] = state
+        ids = [row['id'] for row in serve_waiting_page.accepted_actions()]
+        assert ids == (['other'] if state == 'applied' else ['original', 'other'])
 
 
 def _serve(monkeypatch, tmp_path):

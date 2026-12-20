@@ -219,8 +219,16 @@ The installer creates or reuses `action-key` and `worker-token` under
 `~/.config/usage-dashboard/` with mode 0600. It prints their hashes and adds
 `worker_token_file` to the scanner config. Enter the action key in the
 browser alongside the read key. Keep the worker token on this collector.
-The existing scanner service pulls before each live scan. Removing
-`worker_token_file` stops polling.
+The installer also enables and starts the user service
+`usage-waiting-actions.service`. It rereads `waiting.json` every 30 seconds.
+The scanner still pulls before each live scan. Both workers use the same
+nonblocking `actions.lock` in the scanner state directory. A busy worker
+never delays a scan. Removing `worker_token_file` stops polling.
+
+To return to scanner-only polling, run
+`systemctl --user disable --now usage-waiting-actions.service`.
+A plain collector install leaves this service alone. Collector uninstall
+disables and removes it.
 
 On the server, use the two printed hashes in the corresponding shell variables.
 
@@ -247,12 +255,24 @@ restart to disable actions. Disabled action routes return 503.
 
 Send JSON with a canonical UUID `id`, full `item_id`, `action` and optional
 one-line `note` of up to 280 characters. Allowed actions are `yes`, `no`,
-`done`, `later`, `keep`, `file` and `reply`. A reply requires text. The limit
+`done`, `later`, `keep`, `file`, `reply` and `restore`. A reply requires text. The limit
 is 2 KiB per request and 30 new requests per ten minutes. Retry with the same
 ID and identical body. A changed body returns 409. Acknowledgment or expiry
 after 24 hours clears the note. The board shows the latest action per item
 for 24 hours and keeps expiry notices visible for 24 hours after expiry.
 IDs are retained for 90 days.
+
+Only `restore` takes a required `undo_id`, the UUID of a change applied
+within 24 hours. File and Later qualify on any item. Done and No qualify
+only on commitments. The ledger checks for intervening changes and claims.
+The board returns up to 50 applied changes in `history` without notes.
+The 12 KiB history limit counts against the 64 KiB action budget.
+`history_more` counts omitted changes.
+
+Workers send `X-Worker-Version: 2` on pulls and acknowledgments. Only these
+workers receive restores. The service also sends `X-Worker-Mode: fast`.
+The board reports `fast_apply` for 90 seconds after a fast pull and
+`can_restore` for ten minutes after a version 2 pull. Both reset on restart.
 
 ## Daily task board nudge
 

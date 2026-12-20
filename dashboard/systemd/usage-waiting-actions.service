@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply queued task board actions
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/usage-dashboard/waiting_actions.py --loop
+Restart=on-failure
+RestartSec=30
+UMask=0077
+
+[Install]
+WantedBy=default.target
