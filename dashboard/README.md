@@ -404,6 +404,10 @@ are rejected. No transcript content or full project path is sent.
 
 ## Rollback
 
+Before starting an older server on the database, delete queued and finished
+Put back rows with `DELETE FROM actions WHERE action='restore'`. Older servers
+hand these rows to workers without the undo ID, which can stall the queue.
+
 Preview first, then repeat without `--dry-run`:
 
 ```bash

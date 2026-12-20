@@ -108,7 +108,7 @@
   // these may change the Claude panels or the page-wide unreachable banner.
   const TASKS_KEY_NAME = 'usage-dashboard-waiting-key';
   const TASKS_ACTION_KEY_NAME = 'usage-dashboard-action-key';
-  const TASKS_PENDING_NAME = 'usage-dashboard-waiting-pending';
+  const TASKS_PENDING_NAME = 'usage-dashboard-waiting-pending-v2';
   const TASKS_OPEN_NAME = 'usage-dashboard-waiting-open';
   // "Waiting on you" shows this many cards before "Show all N" (plan U1).
   const TASKS_NEEDS_YOU_SHOWN = 5;
@@ -1426,6 +1426,24 @@
     }
   }
 
+  // Only mutate a fresh snapshot under the same lock as the send claim.
+  // Keep callbacks synchronous so no network wait holds the lock.
+  function tasksWithPending(change, onReadError) {
+    const generation = tasksGeneration;
+    const run = () => {
+      if (generation !== tasksGeneration) return;
+      const stored = loadTasksPending(null);
+      if (!stored) {
+        if (onReadError) onReadError();
+        tasksMessage('Could not read saved actions: try again');
+        return;
+      }
+      tasksPending = stored;
+      change();
+    };
+    return navigator.locks ? navigator.locks.request(TASKS_PENDING_NAME, run) : run();
+  }
+
   function rememberTasksPending() {
     try {
       window.localStorage.setItem(TASKS_PENDING_NAME, JSON.stringify(tasksPending));
@@ -1960,7 +1978,6 @@
   // The id is minted on the first tap and reused for every retry (U4).
   function tasksMintPending(row, act, note) {
     const key = tasksPendingKey(row, act);
-    tasksPending = loadTasksPending(tasksPending);
     const existing = tasksPending[key];
     if (existing && existing.id) {
       return existing;
@@ -1980,26 +1997,12 @@
   }
 
   function tasksDropPending(key, entry) {
-    const stored = loadTasksPending(null);
-    if (stored) {
-      tasksPending = stored;
-      if (stored[key]?.id !== entry.id) {
-        return true;
-      }
-      delete tasksPending[key];
-      if (rememberTasksPending()) {
-        return true;
-      }
-    }
-    try {
-      window.localStorage.removeItem(TASKS_PENDING_NAME);
-      tasksPending = {};
-      return true;
-    } catch (_err) {
-      tasksPending[key] = entry;
-      tasksCancelFailed.add(entry.body.item_id);
-      return false;
-    }
+    if (tasksPending[key]?.id !== entry.id) return true;
+    delete tasksPending[key];
+    if (rememberTasksPending()) return true;
+    tasksPending[key] = entry;
+    tasksCancelFailed.add(entry.body.item_id);
+    return false;
   }
 
   // The POST was accepted. Keep a "sent" record until the server reports this
@@ -2108,8 +2111,10 @@
         if (isFiniteNum(since) && Date.now() - since < TASKS_UNDO_ARM_MS) {
           return;
         }
-        tasksDropPending(tasksPendingKey(row, entry.body.action), entry);
-        renderTasks(tasksLastBoard);
+        tasksWithPending(() => {
+          tasksDropPending(tasksPendingKey(row, entry.body.action), entry);
+          renderTasks(tasksLastBoard);
+        });
       });
       line.appendChild(undo);
     }
@@ -2149,8 +2154,12 @@
         input.focus();
       }
     };
+    input.dataset.replyItem = row.id;
     input.addEventListener('input', () => {
       tasksOpen[key + ':text'] = input.value;
+      for (const peer of document.querySelectorAll('[data-role="reply-input"]')) {
+        if (peer !== input && peer.dataset.replyItem === row.id) peer.value = input.value;
+      }
     });
     if (typeof tasksOpen[key + ':text'] === 'string') {
       input.value = tasksOpen[key + ':text'];
@@ -2163,7 +2172,7 @@
     }
     open.addEventListener('click', () => showReply(true));
     send.addEventListener('click', () => {
-      const note = input.value.trim();
+      const note = (tasksOpen[key + ':text'] || '').trim();
       if (!note) {
         return;
       }
@@ -2178,10 +2187,12 @@
   }
 
   function tasksTap(row, act, note) {
-    delete tasksNotice[row.id];
-    tasksMintPending(row, act, note);
-    renderTasks(tasksLastBoard);
-    tasksArmUndo();
+    tasksWithPending(() => {
+      delete tasksNotice[row.id];
+      tasksMintPending(row, act, note);
+      renderTasks(tasksLastBoard);
+      tasksArmUndo();
+    });
   }
 
   function tasksArmUndo() {
@@ -2204,31 +2215,18 @@
   }
 
   // Only a successful board fetch can retry an entry without an Undo deadline.
-  function tasksFlushPending(boardFetched = false) {
-    const generation = tasksGeneration;
-    const flush = () => {
-      if (generation !== tasksGeneration) return;
+  function tasksFlushPending(boardFetched = false, board = null) {
+    return tasksWithPending(() => {
+      if (board) tasksPruneSent(board);
       const now = Date.now();
       let changed = false;
-      for (const [key, candidate] of Object.entries(tasksPending)) {
-        if (!candidate.body || tasksCancelFailed.has(candidate.body.item_id) ||
-            (isFiniteNum(candidate.due) ? candidate.due > now : !boardFetched)) {
-          continue;
-        }
-        changed = true;
-        const stored = loadTasksPending(null);
-        if (!stored) {
-          if (tasksDropPending(key, candidate)) {
-            tasksNotice[tasksNoticeKey(candidate.body)] = 'Could not save this tap: try again';
-          }
-          continue;
-        }
-        tasksPending = stored;
-        const entry = tasksPending[key];
-        if (!entry || entry.id !== candidate.id || (isFiniteNum(entry.due) ? entry.due > now : !boardFetched) ||
+      for (const [key, entry] of Object.entries(tasksPending)) {
+        if (!entry.body || tasksCancelFailed.has(entry.body.item_id) ||
+            (isFiniteNum(entry.due) ? entry.due > now : !boardFetched) ||
             (isFiniteNum(entry.sending) && now - entry.sending < 30000)) {
           continue;
         }
+        changed = true;
         const expired = now - entry.at >= TASKS_SENT_MAX_MS;
         delete entry.due;
         entry.sending = now;
@@ -2241,17 +2239,13 @@
         }
         tasksPostAction(entry, actionKey);
       }
-      if (changed && tasksLastBoard) {
-        renderTasks(tasksLastBoard);
+      if (board || (changed && tasksLastBoard)) {
+        renderTasks(board || tasksLastBoard);
       }
       tasksArmUndo();
-    };
-    // Serialize the read and claim across tabs, without holding the lock during the POST.
-    if (navigator.locks) {
-      navigator.locks.request(TASKS_PENDING_NAME, flush);
-    } else {
-      flush();
-    }
+    }, () => {
+      if (board) renderTasks(board);
+    });
   }
 
   function renderTasksGroup(board, spec) {
@@ -2566,17 +2560,15 @@
   async function tasksPostAction(entry, key) {
     const generation = tasksGeneration;
     const pendingKey = tasksEntryKey(entry.body);
-    const current = () => {
-      if (generation !== tasksGeneration) return false;
-      tasksPending = loadTasksPending();
+    const finish = (change) => tasksWithPending(() => {
       const stored = tasksPending[pendingKey];
-      return stored?.id === entry.id && stored.sending === entry.sending;
-    };
-    const retry = () => {
-      if (current()) {
-        delete tasksPending[pendingKey].sending;
-        rememberTasksPending();
+      if (generation === tasksGeneration && stored?.id === entry.id && stored.sending === entry.sending) {
+        change();
       }
+    });
+    const retry = () => {
+      delete tasksPending[pendingKey].sending;
+      rememberTasksPending();
     };
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -2591,42 +2583,28 @@
         },
         body: JSON.stringify(entry.body)
       });
-      if (!current()) return;
-      if (resp.status === 401) {
-        clearActionKey();
-        actionKeyRejected = true;
-        tasksDropPending(pendingKey, entry);
-        if (tasksLastBoard) {
-          renderTasks(tasksLastBoard);
+      const refused = resp.status >= 400 && resp.status < 500;
+      const message = refused && resp.status !== 401 ? await tasksErrorText(resp) : '';
+      return finish(() => {
+        if (resp.status === 401) {
+          clearActionKey();
+          actionKeyRejected = true;
+          tasksDropPending(pendingKey, entry);
+        } else if (refused) {
+          tasksDropPending(pendingKey, entry);
+          tasksNotice[tasksNoticeKey(entry.body)] = message;
+          tasksMessage(message);
+        } else if (!resp.ok) {
+          retry();
+          return;
+        } else {
+          tasksMarkSent(entry);
+          tasksSchedulePoll();
         }
-        return;
-      }
-      if (resp.status >= 400 && resp.status < 500) {
-        // A 429 or 400 shows the server's own message on the card, and the
-        // buttons come back (U4).
-        const message = await tasksErrorText(resp);
-        if (!current()) return;
-        tasksDropPending(pendingKey, entry);
-        tasksNotice[tasksNoticeKey(entry.body)] = message;
-        tasksMessage(message);
-        if (tasksLastBoard) {
-          renderTasks(tasksLastBoard);
-        }
-        return;
-      }
-      if (!resp.ok) {
-        // A 5xx keeps the pending POST; the next refresh retries the same id.
-        retry();
-        return;
-      }
-      tasksMarkSent(entry);
-      tasksSchedulePoll();
-      if (tasksLastBoard) {
-        renderTasks(tasksLastBoard);
-      }
+        if (tasksLastBoard) renderTasks(tasksLastBoard);
+      });
     } catch (_err) {
-      // Network failure: the pending POST stays, and the next refresh retries it.
-      retry();
+      return finish(retry);
     } finally {
       window.clearTimeout(timeoutId);
     }
@@ -2749,7 +2727,6 @@
       return;
     }
     tasksLastBoard = board;
-    tasksPruneSent(board);
     dom.tasksKeyForm.hidden = true;
     dom.tasksForget.hidden = !(readTasksKey() || readActionKey());
     tasksHeader(board);
@@ -2777,7 +2754,7 @@
     }
   }
 
-  // renderTasks prunes completed sends. Keep the saved deadline across reloads.
+  // Each board fetch prunes completed sends. Keep the saved deadline across reloads.
   function tasksWaitingSend() {
     const now = Date.now();
     return Object.values(tasksPending).some((entry) =>
@@ -2841,9 +2818,7 @@
       if (!board || typeof board !== 'object') {
         throw new Error('Invalid JSON payload');
       }
-      renderTasks(board);
-      tasksFlushPending(resp.status === 200);
-      tasksArmUndo();
+      await tasksFlushPending(resp.status === 200, board);
     } catch (_err) {
       if (generation !== tasksGeneration) return;
       // The panel only. Last rows stay, and the page-wide banner is untouched.
@@ -2900,11 +2875,14 @@
     clearTasksKey();
     clearActionKey();
     resetTasksPanel();
-    try {
-      window.localStorage.removeItem(TASKS_PENDING_NAME);
-    } catch (_err) {
-      tasksMessage('Could not cancel: close this page and try again');
-    }
+    tasksWithPending(() => {
+      try {
+        window.localStorage.removeItem(TASKS_PENDING_NAME);
+        tasksPending = {};
+      } catch (_err) {
+        tasksMessage('Could not cancel: close this page and try again');
+      }
+    });
     if (!rememberTasksOpen()) {
       try {
         window.localStorage.removeItem(TASKS_OPEN_NAME);

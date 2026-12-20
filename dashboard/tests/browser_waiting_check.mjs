@@ -95,6 +95,8 @@ async function check(b, U) {
       };
     });
   const finishUndo = async (page) => {
+    // A tap is saved after the page takes the cross-tab lock, a moment after the click.
+    await page.waitForTimeout(150);
     await page.clock.runFor(9000);
     await page.waitForTimeout(300);
   };
@@ -253,7 +255,7 @@ async function check(b, U) {
     // The sending tab clears its claim with the entry: no tab keeps an unsent tap behind.
     for (const [name, tab] of [['sending', a], ['other', other]]) {
       const left = await tab.evaluate(() =>
-        Object.values(JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending') || '{}')),
+        Object.values(JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending-v2') || '{}')),
       );
       ok(left.every((e) => !e.body) && left.some((e) => e.sent), name + ' tab: tap marked sent, none left queued');
     }
@@ -272,7 +274,7 @@ async function check(b, U) {
     ok(!(await a.locator('[data-item]:visible, [data-role="title"]:visible').count()) &&
       !(await a.locator('body').innerText()).includes(board.groups['needs-you'][0].title),
       'forget keys keeps card text hidden');
-    ok(await a.evaluate(() => !Object.keys(JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending') || '{}')).length),
+    ok(await a.evaluate(() => !Object.keys(JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending-v2') || '{}')).length),
       'forget keys clears pending storage');
     await a.context().close();
   }
@@ -373,7 +375,7 @@ async function check(b, U) {
   n0 = posts().length;
   await card(E).locator('[data-act="no"]').first().click();
   await p.waitForTimeout(600);
-  const pend = await p.evaluate(() => localStorage.getItem('usage-dashboard-waiting-pending'));
+  const pend = await p.evaluate(() => localStorage.getItem('usage-dashboard-waiting-pending-v2'));
   const eid = Object.values(JSON.parse(pend)).find((x) => x.body && x.body.action === 'no').id;
   await reload(p);
   await finishUndo(p);
@@ -440,6 +442,7 @@ async function check(b, U) {
     await card(id)
       .locator('[data-act="' + act + '"]')
       .click();
+  await p.waitForTimeout(150);
   await p.clock.runFor(9000);
   for (const [id] of cases) await card(id).getByText('Sent. Applies').waitFor();
   for (const { body } of posts().slice(n0))
@@ -448,11 +451,12 @@ async function check(b, U) {
   for (const [id, , label] of cases)
     ok((await txt(id)).includes(label) && (await liveBtns(id)) === 0, label + ' with no buttons');
 
-  const pending = () => p.evaluate(() => JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending')));
+  const pending = () => p.evaluate(() => JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending-v2')));
   const setStatus = (status) => fs.writeFileSync(statusFile, String(status));
   const actionResponse = () => p.waitForResponse((r) => r.url() === U + '/api/waiting/action', { timeout: 5000 });
   const tap = async (id) => {
     await card(id).locator('[data-act="done"]').click();
+    await card(id).locator('[data-role="undo"]').waitFor();
     const saved = (await pending())[id + ':done'];
     const response = actionResponse();
     await p.clock.fastForward(8100);
@@ -501,6 +505,7 @@ async function check(b, U) {
     return route.fulfill({ status: 503 });
   });
   await card(J).locator('[data-act="done"]').click();
+  await card(J).locator('[data-role="undo"]').waitFor();
   const original = (await pending())[J + ':done'];
   await finishUndo(p);
   const beforeReload = failedBoards;
@@ -539,11 +544,11 @@ async function check(b, U) {
   const failed = await tap(H);
   // Response headers can arrive before the 503 handler releases its claim.
   await p.waitForFunction((key) => {
-    const entry = JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending'))[key];
+    const entry = JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending-v2'))[key];
     return entry && !entry.due && !entry.sending;
   }, H + ':done');
   await p.evaluate(() => {
-    const k = 'usage-dashboard-waiting-pending';
+    const k = 'usage-dashboard-waiting-pending-v2';
     const entries = JSON.parse(localStorage.getItem(k));
     for (const e of Object.values(entries)) if (e.body) e.at -= 86400000;
     localStorage.setItem(k, JSON.stringify(entries));
@@ -560,11 +565,12 @@ async function check(b, U) {
   await p.evaluate(() => {
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = function (k, v) {
-      if (k === 'usage-dashboard-waiting-pending') throw new Error('full');
+      if (k === 'usage-dashboard-waiting-pending-v2') throw new Error('full');
       return write.call(this, k, v);
     };
   });
   await card(I).locator('[data-act="done"]').click();
+  await p.waitForTimeout(150);
   await p.clock.runFor(9000);
   ok(
     (await txt(I)).includes('Could not save this tap: try again') &&
@@ -670,6 +676,7 @@ async function check(b, U) {
     await r.waitForTimeout(1000);
     const card = r.locator(`[data-item="${D}"]`);
     await card.locator('[data-act="done"]').click();
+    await r.waitForTimeout(150);
     await r.clock.runFor(9000);
     await r.waitForTimeout(500);
     ok(
@@ -691,6 +698,64 @@ async function check(b, U) {
     { id: 'undo-failed', item_id: '00000000000000000000000015', action: 'done', title: 'could not', done_at: 1765800000, restorable: true, restore: { state: 'failed', result: 'a conversation is working on this' } },
   ];
   const histBody = JSON.stringify({ ...board, history, history_more: 3, can_restore: true });
+  {
+    const first = await open(1720, 1300);
+    const ctx = first.context();
+    const sent = { id: 'sent-a', item_id: A, action: 'done', state: 'applied' };
+    const requests = [];
+    await ctx.route('**/api/waiting/action', (route) => {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({ json: {} });
+    });
+    await ctx.route('**/api/waiting', (route) => route.fulfill({ json: { ...board, history, can_restore: true, actions: [] } }));
+    await first.evaluate((item) => {
+      const at = Date.now();
+      localStorage.setItem('usage-dashboard-waiting-pending-v2', JSON.stringify({
+        ['sent:' + item]: { sent: true, id: 'sent-a', item, action: 'done', at },
+        'restore:undo-done': { id: 'x', at, tapped: at - 1000, due: at + 15000,
+          body: { id: 'x', item_id: '00000000000000000000000010', action: 'restore', undo_id: 'undo-done' } },
+      }));
+    }, A);
+    await first.reload();
+    await first.locator('[data-group="changed"] [data-role="group-toggle"]').click();
+    const other = await ctx.newPage();
+    await other.addInitScript(() => window.addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+    await other.goto(U);
+    const cardA = other.locator('[data-group="needs-you"] [data-item]').first();
+    await cardA.getByText('Sent. Applies').waitFor();
+    await other.locator('[data-undo="undo-done"] [data-role="undo"]').waitFor();
+    await first.locator('[data-undo="undo-done"] [data-role="undo"]').click();
+    await first.locator('[data-undo="undo-done"] [data-act="restore"]').waitFor();
+    await other.route('**/api/waiting', (route) => route.fulfill({ json: { ...board, history, can_restore: true, actions: [sent] } }));
+    await other.clock.runFor(6000);
+    await cardA.getByText('Marked done').waitFor();
+    const keys = () => other.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending-v2') || '{}')));
+    const pruned = await keys();
+    await other.clock.runFor(16000);
+    await other.waitForTimeout(300);
+    ok(!pruned.includes('sent:' + A) && ![...pruned, ...await keys()].some((k) => k.startsWith('restore:')) &&
+      !requests.some((body) => body.action === 'restore'), '13 stale tab pruning a sent action cannot revive a canceled Put back');
+    await ctx.close();
+  }
+  {
+    const page = await open(1720, 1300);
+    const requests = [];
+    await page.route('**/api/waiting/action', (route) => {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({ json: {} });
+    });
+    await page.evaluate((item_id) => {
+      localStorage.setItem('usage-dashboard-waiting-pending', JSON.stringify({
+        [item_id + ':done']: { id: 'legacy', at: Date.now(), due: Date.now() - 1,
+          body: { id: 'legacy', item_id, action: 'done', note: '' } },
+      }));
+    }, A);
+    await page.reload();
+    await page.waitForSelector('[data-group="needs-you"]');
+    await finishUndo(page);
+    ok(requests.length === 0, '13 the new page ignores pending actions under the old storage name');
+    await page.context().close();
+  }
   const hctx = await b.newContext({ viewport: { width: 1720, height: 1300 } });
   const h = await hctx.newPage();
   await h.clock.install();
@@ -736,13 +801,15 @@ async function check(b, U) {
   await hrow('undo-done').locator('[data-act="restore"]').click();
   await h.clock.runFor(4000);
   await hrow('undo-done').locator('[data-role="undo"]').click();
+  await h.waitForTimeout(150);
   await h.clock.runFor(9000);
   await h.waitForTimeout(300);
   ok(posts().length === n13, '13 Undo within 8 s sends nothing');
   await hrow(filed.id).locator('[data-act="restore"]').click();
+  await hrow(filed.id).locator('[data-role="undo"]').waitFor();
   const restoreKey = 'restore:' + filed.id;
   const savedRestore = await h.evaluate((key) =>
-    JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending'))[key], restoreKey);
+    JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending-v2'))[key], restoreKey);
   await finishUndo(h);
   const restores = posts().slice(n13);
   ok(
@@ -752,7 +819,7 @@ async function check(b, U) {
     '13 one POST with action restore and the right undo id',
   );
   const sentRestore = () => h.evaluate((key) =>
-    JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending'))['sent:' + key], restoreKey);
+    JSON.parse(localStorage.getItem('usage-dashboard-waiting-pending-v2'))['sent:' + key], restoreKey);
   ok((await sentRestore())?.id === savedRestore?.id && (await htext(filed.id)).includes('Putting back...'),
     '13 accepted restore keeps the same id while waiting for history');
   await reload(h);
@@ -804,6 +871,7 @@ async function check(b, U) {
     await r.locator('[data-group="changed"] [data-role="group-toggle"]').click();
     const refused = r.locator('[data-undo="undo-done"]');
     await refused.locator('[data-act="restore"]').click();
+    await r.waitForTimeout(150);
     await r.clock.runFor(9000);
     await r.waitForTimeout(500);
     ok((await refused.innerText()).includes('changed again since: not put back'), '13 a 409 shows the server message on the row');
@@ -829,12 +897,39 @@ async function check(b, U) {
     ok((await git.count()) === 1 && (await git.locator('[data-act]').count()) === 0 && (await git.locator('.tasks-next-line').count()) === 0, '14 a git row has no buttons and no You: line');
     const item = d.locator('[data-group="needs-you"] [data-item]').first();
     await ledger.locator('[data-act="done"]').click();
+    await item.locator('[data-role="undo"]').waitFor();
     ok((await item.innerText()).includes('Queued: done'), '14 a tap in Do next shows the queued state on the card');
     await item.locator('[data-role="undo"]').click();
+    await d.waitForTimeout(150);
     await d.clock.runFor(9000);
     await item.locator('[data-act="later"]').click();
+    await ledger.locator('[data-role="undo"]').waitFor();
     ok((await ledger.innerText()).includes('Queued: later'), '14 a tap on the card shows the queued state in Do next');
     await d.context().close();
+  }
+
+  for (const fromTop of [true, false]) {
+    const page = await open(1720, 1300);
+    const replies = [];
+    await page.route('**/api/waiting/action', (route) => {
+      replies.push(route.request().postDataJSON());
+      return route.fulfill({ json: {} });
+    });
+    const top = page.locator('#tasks-next-list .tasks-next-item').filter({ hasText: 'pay the invoice' });
+    const card = page.locator('[data-group="needs-you"] [data-item]').first();
+    const [source, dest] = fromTop ? [top, card] : [card, top];
+    await dest.locator('[data-act="reply"]:visible').click();
+    await source.locator('[data-act="reply"]:visible').click();
+    await dest.locator('textarea').fill('Monday');
+    await source.locator('textarea').fill('Tuesday');
+    const mirrored = await dest.locator('textarea').inputValue();
+    await dest.locator('[data-role="reply-send"]').click();
+    await dest.locator('[data-role="undo"]').waitFor();
+    await finishUndo(page);
+    ok(mirrored === 'Tuesday' && replies.length === 1 && replies[0].action === 'reply' &&
+      replies[0].item_id === A && replies[0].note === 'Tuesday',
+      '14 latest Reply from ' + (fromTop ? 'Do next sent by card' : 'card sent by Do next'));
+    await page.context().close();
   }
 
   // 15. Sizes: the new buttons and text clear the floors, and a phone wraps
