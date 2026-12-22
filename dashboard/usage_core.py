@@ -152,7 +152,9 @@ def offer_boundary(a, b, offer=OFFER):
 def _weighted_hours(a, b, offer):
     if b <= a:
         return 0.0
-    inside = max(0, min(b, offer['end']) - max(a, offer['start'])) if offer else 0
+    if not offer:
+        return (b - a) / 3600
+    inside = max(0, min(b, offer['end']) - max(a, offer['start']))
     return (b - a - inside + inside * offer['weight']) / 3600
 
 
@@ -178,11 +180,12 @@ def find_free_reset(points, offer=OFFER):
         if peak >= RESET_PEAK and pct <= RESET_LOW and offer['start'] <= ts <= offer['reset_by'] + RESET_LAG:
             probe, disproved = [], False
             for later_ts, later_pct in islice(points, i + 1, None):
-                if later_ts > ts + RESET_PROOF:
+                in_proof = later_ts <= ts + RESET_PROOF
+                if not in_proof and len(probe) >= 3:
                     break
                 if later_ts <= ts + 3600 or len(probe) < 3:
                     probe.append(later_pct)
-                disproved = disproved or later_pct > peak
+                disproved = disproved or (in_proof and later_pct > peak)
             low = sum(value <= RESET_STAY for value in probe)
             if low >= 2 and 2 * low > len(probe) and not disproved:
                 return ts, pct

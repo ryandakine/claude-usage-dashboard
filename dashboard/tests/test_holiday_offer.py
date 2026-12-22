@@ -189,6 +189,20 @@ def test_stale_high_reading_after_a_real_reset_does_not_hide_it():
     assert c.find_free_reset(points) == (RESET_AT, 0)
 
 
+def test_reset_used_late_at_night_is_confirmed_by_the_next_morning_readings():
+    # One reading right after the reset, then nothing for 7 h: the first three readings after it count
+    # whenever they arrive.
+    points = BEFORE_RESET + [(RESET_AT, 0), (RESET_AT + 1800, 2), (RESET_AT + 7 * H, 8), (RESET_AT + 8 * H, 9)]
+    assert c.find_free_reset(points) == (RESET_AT, 0)
+
+
+def test_forecast_from_a_reset_works_without_an_offer():
+    end = O['start'] - H
+    start = end - c.WEEK
+    p = c.projection(20, start + 100 * H, end, start + 100 * H, offer=None, base=(start + 50 * H, 0))
+    assert p['pace_per_hour'] == pytest.approx(0.4) and p['landing_pct'] == pytest.approx(20 + 0.4 * 68)
+
+
 def test_one_stale_low_reading_is_not_a_reset(tmp_path):
     clock = [0]
     store = make_store(tmp_path, clock)
