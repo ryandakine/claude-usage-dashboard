@@ -4,6 +4,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 
 WEEK = 7 * 86400
 PRICES_VERSION = '2026-12-11'
@@ -127,23 +128,120 @@ def empty_projection():
             'pace_per_hour': None, 'stop_at': None, 'stop_now': False, 'stop_maybe_passed': False}
 
 
-def projection(pct, meter_ts, resets_at, now, thresholds=(70, 90, 93)):
+# Claude's holiday 2026 offer (support.claude.com article 19096155, read 2026-12-22). From start to end new
+# usage counts half on the plan meters; one free manual reset can be used until reset_by. Epoch seconds:
+# 2026-12-21 19:00Z, 2027-01-04 00:00Z, 2026-12-25 07:59Z.
+OFFER = {'start': 1797879600, 'end': 1799020800, 'reset_by': 1798185540, 'weight': 0.5}
+FREE_RESET_SETTINGS = ('auto', 'unused', 'none')
+RESET_LAG = 12 * 3600  # a reset used just before reset_by may first show in a reading hours later
+RESET_PEAK, RESET_LOW, RESET_STAY = 15, 5, 10
+RESET_PROOF = 6 * 3600  # the meter cannot climb from zero past its old peak this fast
+
+
+def offer_weight(ts, offer=OFFER):
+    """How far one unit of work moves the meter at ts: half during the offer."""
+    return offer['weight'] if offer and offer['start'] <= ts < offer['end'] else 1
+
+
+def offer_boundary(a, b, offer=OFFER):
+    """The moment the offer starts or ends strictly between a and b; None when neither or both do."""
+    inside = [t for t in (offer['start'], offer['end']) if a < t < b] if offer else []
+    return inside[0] if len(inside) == 1 else None
+
+
+def _weighted_hours(a, b, offer):
+    if b <= a:
+        return 0.0
+    inside = max(0, min(b, offer['end']) - max(a, offer['start'])) if offer else 0
+    return (b - a - inside + inside * offer['weight']) / 3600
+
+
+def offer_mark(points, start, meter_ts, offer=OFFER):
+    """The percent the meter showed when the offer started or ended between start and the reading.
+
+    points are (ts, pct) in time order. Old sessions re-report lower numbers, so the highest one counts.
+    """
+    edge = offer_boundary(start, meter_ts, offer)
+    seen = [pct for ts, pct in points if start <= ts <= edge] if edge is not None else []
+    return max(seen) if seen else None
+
+
+def find_free_reset(points, offer=OFFER):
+    """(ts, pct) of the first reading that shows the free reset was used, else None.
+
+    points are (ts, pct) of one weekly window in time order. Old sessions re-report old, lower numbers
+    with a fresh time, so a drop only counts when the readings after it stay low, and it stops counting
+    once a reading within RESET_PROOF climbs past the old peak (usage kept growing: nothing was cleared).
+    """
+    peak = 0
+    for i, (ts, pct) in enumerate(points):
+        if peak >= RESET_PEAK and pct <= RESET_LOW and offer['start'] <= ts <= offer['reset_by'] + RESET_LAG:
+            probe, disproved = [], False
+            for later_ts, later_pct in islice(points, i + 1, None):
+                if later_ts > ts + RESET_PROOF:
+                    break
+                if later_ts <= ts + 3600 or len(probe) < 3:
+                    probe.append(later_pct)
+                disproved = disproved or later_pct > peak
+            low = sum(value <= RESET_STAY for value in probe)
+            if low >= 2 and 2 * low > len(probe) and not disproved:
+                return ts, pct
+        peak = max(peak, pct)
+    return None
+
+
+def offer_status(now, used_at=None, has_reset=True, offer=OFFER):
+    """What a display may say about the offer right now. Each part goes to None when it has expired."""
+    live = offer['start'] <= now < offer['reset_by']
+    return {'double_until': offer['end'] if offer['start'] <= now < offer['end'] else None,
+            'free_reset': {'state': 'unused' if used_at is None else 'used', 'use_by': offer['reset_by'],
+                           'used_at': used_at} if has_reset and live else None}
+
+
+def projection(pct, meter_ts, resets_at, now, thresholds=(70, 90, 93), offer=OFFER, base=None, mark=None):
+    """Where the week lands at the present rate of work.
+
+    The reported pct is never rescaled: the plan meter already includes the offer. Only the rate is
+    adjusted: work before the offer counts half in 2x hours, 2x work counts double after it ends.
+    base is (ts, pct) where counting starts: a used free reset; default the week start at 0.
+    mark is the pct shown when the offer started or ended between base and the reading, when known.
+    """
     if now >= resets_at:
         return {'expired': True}
     p = empty_projection()
-    start = resets_at - WEEK
+    start, floor = base if base else (resets_at - WEEK, 0)
     hours = (meter_ts - start) / 3600
     if hours < 24:
-        p['available_at'] = start + 86400
+        p['available_at'] = start + 86400 if start + 86400 < resets_at else None
         return p
-    pace = pct / hours
-    landing = min(pct * 168 / hours, 999)
+    if base or (offer and offer['start'] < resets_at and offer['end'] > start):
+        edge = offer_boundary(start, meter_ts, offer)
+        if mark is not None and edge is not None:
+            mark = min(max(mark, floor), max(pct, floor))
+            raw = (mark - floor) / offer_weight(start, offer) + (max(pct, floor) - mark) / offer_weight(edge, offer)
+        else:
+            raw = max(0, pct - floor) * hours / _weighted_hours(start, meter_ts, offer)
+        rate = raw / hours  # work per hour, in meter percent at the normal rate
+        pace = rate * offer_weight(meter_ts, offer)
+        landing = min(pct + rate * _weighted_hours(meter_ts, resets_at, offer), 999)
+    else:
+        offer = None
+        rate = pace = pct / hours
+        landing = min(pct * 168 / hours, 999)
     p.update(available=True, landing_pct=landing, landing_zone=zone(landing, thresholds),
              pace_per_hour=pace, stop_now=pct >= thresholds[2])
-    if pace and not p['stop_now']:
-        stop = start + thresholds[2] / pace * 3600
-        if stop < resets_at:
-            p.update(stop_at=stop, stop_maybe_passed=stop < now)
+    if rate and not p['stop_now']:
+        need, at = thresholds[2] - pct, meter_ts
+        cuts = sorted(t for t in ((offer['start'], offer['end']) if offer else ()) if meter_ts < t < resets_at)
+        for cut in cuts + [resets_at]:
+            climb = rate * offer_weight(at, offer)
+            if climb * (cut - at) / 3600 >= need:
+                stop = at + need / climb * 3600
+                if stop < resets_at:
+                    p.update(stop_at=stop, stop_maybe_passed=stop < now)
+                break
+            need -= climb * (cut - at) / 3600
+            at = cut
     return p
 
 

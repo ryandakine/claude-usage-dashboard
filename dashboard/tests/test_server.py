@@ -197,7 +197,7 @@ def test_t18_history_outside_bands_and_window_is_ignored(store):
 def test_exact_summary_shape(store):
     store.ingest(snapshot())
     result=store.summary()
-    assert set(result)=={'generated_at','thresholds','weekly','five_hour','by_model','total_cost','sessions_now','hosts','warnings','accounts'}
+    assert set(result)=={'generated_at','thresholds','weekly','five_hour','by_model','total_cost','sessions_now','hosts','warnings','accounts','offer'}
     assert set(result['weekly'])=={'pct','zone','zone_label','as_of','age_s','stale','expired','source_host','resets_at','window_start','projection','climb','series'}
     assert set(result['weekly']['projection'])=={'available','available_at','landing_pct','landing_zone','pace_per_hour','stop_at','stop_now','stop_maybe_passed'}
     assert set(result['by_model'][0])=={'model','family','cost','share','price_guessed','tokens'}

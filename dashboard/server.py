@@ -36,6 +36,10 @@ class Store:
             raise ValueError('token_sha256 must be a SHA256 hex digest')
         if type(self.config['stale_minutes']) not in (int,float) or not 0 < self.config['stale_minutes'] < 100000:
             raise ValueError('invalid stale_minutes')
+        setting = self.config.setdefault('free_reset', 'auto')
+        if setting not in core.FREE_RESET_SETTINGS and not (
+                type(setting) in (int, float) and core.OFFER['start'] <= setting <= core.OFFER['reset_by']):
+            raise ValueError('free_reset must be auto, unused, none or the time it was used (epoch seconds)')
         self.last_v2 = self.last_fast = None
         self.clock = clock; self.lock = threading.Lock()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -99,10 +103,21 @@ class Store:
         pct = latest['pct_7d'] if latest and not expired else None
         z = core.zone(pct, thresholds)
         age = max(0, now-latest['ts']) if latest else None
+        series_readings = [r for r in readings if end is not None and core.same_window(r['resets_at'],end)]
+        # Free reset of the holiday offer: recorded in the config, else detected from this window's readings.
+        points = [(r['ts'], r['pct_7d']) for r in series_readings]
+        setting = self.config['free_reset']
+        recorded = type(setting) in (int, float)
+        found = core.find_free_reset(points) if setting == 'auto' else None
+        used_at = setting if recorded else found[0] if found else None
         p = core.empty_projection()
         if latest and not expired:
-            p = core.projection(pct, latest['ts'], latest['resets_at'], now, thresholds)
-        series_readings = [r for r in readings if end is not None and core.same_window(r['resets_at'],end)]
+            base = found
+            if recorded and latest['resets_at']-core.WEEK <= setting < latest['resets_at']:
+                base = (setting, 0)
+            start = base[0] if base else latest['resets_at']-core.WEEK
+            p = core.projection(pct, latest['ts'], latest['resets_at'], now, thresholds, base=base,
+                                mark=core.offer_mark(points, start, latest['ts']))
         series = [[r['ts'], r['pct_7d']] for r in series_readings]
         if len(series) > 300:
             series = [series[round(i*(len(series)-1)/299)] for i in range(300)]
@@ -156,7 +171,8 @@ class Store:
         return dict(generated_at=now,thresholds=thresholds,weekly=weekly,five_hour=five,
             by_model=sorted(models.values(),key=lambda r:(-r['cost'],r['model'])),total_cost=total,
             sessions_now=sorted(sessions,key=lambda r:(-r['cost'],r['host'],r['id']))[:10],hosts=hosts,
-            warnings=warnings,accounts=accounts)
+            warnings=warnings,accounts=accounts,
+            offer=core.offer_status(now, used_at, setting != 'none'))
 
     def ingest_waiting(self, payload):
         """Store one host's board payload, keeping a failed source's last good items."""

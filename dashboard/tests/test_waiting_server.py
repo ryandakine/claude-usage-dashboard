@@ -185,7 +185,7 @@ def test_21_a_waiting_error_does_not_touch_summary(running, monkeypatch):
 def test_22_summary_shape_is_unchanged(store):
     store.ingest(snapshot())
     assert set(store.summary()) == {'generated_at', 'thresholds', 'weekly', 'five_hour', 'by_model',
-                                    'total_cost', 'sessions_now', 'hosts', 'warnings', 'accounts'}
+                                    'total_cost', 'sessions_now', 'hosts', 'warnings', 'accounts', 'offer'}
 
 
 # --- 36. one ledger host, and the read key -------------------------------------

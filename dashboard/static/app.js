@@ -35,6 +35,7 @@
     weeklyPct: document.getElementById('weekly-pct'),
     weeklyAsOf: document.getElementById('weekly-as-of'),
     weeklyReset: document.getElementById('weekly-reset'),
+    weeklyOffer: document.getElementById('weekly-offer'),
     projectionPrimary: document.getElementById('projection-primary'),
     projectionStop: document.getElementById('projection-stop'),
     thresholdsBar: document.getElementById('thresholds-bar'),
@@ -339,6 +340,36 @@
     return weekday + ' about ' + hourStr;
   }
 
+  // "5 PM", or "12:59 AM" when the time is not on the hour.
+  function formatClockTime(d) {
+    return d.toLocaleTimeString('en-US', d.getMinutes() ? { hour: 'numeric', minute: '2-digit' } : { hour: 'numeric' });
+  }
+
+  // Holiday offer labels. The server drops each part of data.offer when it expires; the clock check
+  // here covers a page left open past that moment.
+  function offerLabels(offer, nowSec) {
+    const labels = [];
+    if (!offer || typeof offer !== 'object') {
+      return labels;
+    }
+    if (isFiniteNum(offer.double_until) && nowSec < offer.double_until) {
+      const end = new Date(offer.double_until * 1000);
+      labels.push('2x until ' + end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) +
+        ', ' + formatClockTime(end));
+    }
+    const reset = offer.free_reset;
+    if (reset && typeof reset === 'object' && isFiniteNum(reset.use_by) && nowSec < reset.use_by) {
+      if (reset.state === 'used') {
+        labels.push('Free reset: used');
+      } else if (reset.state === 'unused') {
+        const by = new Date(reset.use_by * 1000);
+        labels.push('Free reset: use by ' + by.toLocaleDateString('en-US', { weekday: 'short' }) +
+          ' ' + formatClockTime(by));
+      }
+    }
+    return labels;
+  }
+
   function formatFullDateTime(epochSec) {
     if (!isFiniteNum(epochSec)) {
       return 'unknown time';
@@ -481,6 +512,13 @@
       dom.weeklyReset.textContent = '';
     }
 
+    const offer = data && data.offer;
+    const labels = offerLabels(offer, Date.now() / 1000);
+    dom.weeklyOffer.hidden = labels.length === 0;
+    dom.weeklyOffer.textContent = labels.join(' \u00b7 ');
+    const afterReset = !!(offer && offer.free_reset && offer.free_reset.state === 'used');
+    const waitFor = afterReset ? '24 h after the free reset' : '24 h into the week';
+
     // Projection block
     clearNode(dom.projectionPrimary);
     dom.projectionStop.hidden = true;
@@ -496,9 +534,9 @@
     } else if (!proj.available) {
       if (isFiniteNum(proj.available_at)) {
         dom.projectionPrimary.textContent =
-          'Projection available 24 h into the week (around ' + formatApproxDayHour(proj.available_at) + ').';
+          'Projection available ' + waitFor + ' (around ' + formatApproxDayHour(proj.available_at) + ').';
       } else {
-        dom.projectionPrimary.textContent = 'Projection available 24 h into the week.';
+        dom.projectionPrimary.textContent = 'Projection available ' + waitFor + '.';
       }
     } else {
       const landingStr = formatPct(proj.landing_pct);
