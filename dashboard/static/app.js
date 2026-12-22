@@ -516,8 +516,6 @@
     const labels = offerLabels(offer, Date.now() / 1000);
     dom.weeklyOffer.hidden = labels.length === 0;
     dom.weeklyOffer.textContent = labels.join(' \u00b7 ');
-    const afterReset = !!(offer && offer.free_reset && offer.free_reset.state === 'used');
-    const waitFor = afterReset ? '24 h after the free reset' : '24 h into the week';
 
     // Projection block
     clearNode(dom.projectionPrimary);
@@ -532,11 +530,17 @@
         ? 'Waiting for the first reading from a collector host.'
         : 'No plan reading yet — open an interactive Claude session to refresh the meter.';
     } else if (!proj.available) {
+      // The forecast waits for 24 h of readings: from the week start, or from a used free reset. The
+      // time itself tells which, so this still reads right after the free-reset label has expired.
       if (isFiniteNum(proj.available_at)) {
-        dom.projectionPrimary.textContent =
-          'Projection available ' + waitFor + ' (around ' + formatApproxDayHour(proj.available_at) + ').';
+        const fromWeekStart = !isFiniteNum(weekly.window_start) ||
+          Math.abs(proj.available_at - (weekly.window_start + 86400)) < 2;
+        dom.projectionPrimary.textContent = 'Projection available ' +
+          (fromWeekStart ? '24 h into the week' : '24 h after the free reset') +
+          ' (around ' + formatApproxDayHour(proj.available_at) + ').';
       } else {
-        dom.projectionPrimary.textContent = 'Projection available ' + waitFor + '.';
+        dom.projectionPrimary.textContent =
+          'No projection for the rest of this week: the free reset was used less than 24 h before the weekly reset.';
       }
     } else {
       const landingStr = formatPct(proj.landing_pct);
