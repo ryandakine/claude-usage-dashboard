@@ -134,8 +134,44 @@ def test_config_check():
     assert accounts.check_accounts_config({'accounts': [dict(good, key_file='')]}) is not None
 
 
-def test_end_to_end_balance_reaches_summary_and_key_never_leaves(tmp_path, fake, key_file, monkeypatch, capsys):
-    monkeypatch.setattr(accounts, 'DEEPSEEK_BALANCE_URL', fake.url)
+def test_deftrouter_config_and_transport(fake, key_file, monkeypatch):
+    entry = {'id': 'prepaid', 'label': 'Prepaid', 'kind': 'deftrouter', 'key_file': str(key_file)}
+    assert accounts.check_accounts_config({'accounts': [entry]}) is None
+    for extra in ({'key_file': ''}, {'url': fake.url}, {'command': 'x'}):
+        assert accounts.check_accounts_config({'accounts': [dict(entry, **extra)]})
+    assert collector._fallback_account(entry)['balance'] is None
+    assert accounts.DEFTROUTER_BALANCE_URL == 'https://api.deftrouter.com/v1/balance'
+    monkeypatch.setattr(accounts, 'DEFTROUTER_BALANCE_URL', fake.url.replace('/user/', '/v1/'))
+    key_file.chmod(0o644)
+    assert accounts.read_account(entry).error == 'signed-out'
+    assert not fake.seen
+    key_file.chmod(0o600)
+    fake.status, fake.location = 302, fake.url
+    assert accounts.read_account(entry).error == 'failed'
+    assert fake.seen == [('/v1/balance', 'Bearer ' + KEY)]
+
+
+def test_deftrouter_rejects_invalid_credit_amounts(fake, key_file, monkeypatch):
+    monkeypatch.setattr(accounts, 'DEFTROUTER_BALANCE_URL', fake.url)
+    for value in (None, True, -1, '12.5', float('nan'), float('inf'), 10**100):
+        fake.body = json.dumps({'object': 'balance', 'available_credits': value}).encode()
+        assert accounts.read_deftrouter(str(key_file)).error == 'bad-output'
+    fake.body = b'{"object":"balance","wallet_credits":50}'
+    assert accounts.read_deftrouter(str(key_file)).error == 'bad-output'
+    fake.body = b'{"object":"balance","available_credits":0,"key_unlimited":true}'
+    result = accounts.read_deftrouter(str(key_file))
+    assert result.reading == {'blocked': True, 'limits': [], 'balance': {'amount': 0, 'currency': 'USD'}}
+
+
+@pytest.mark.parametrize('kind,expected', [
+    ('deepseek', {'amount': 3.83, 'currency': 'USD', 'peak': 3.83, 'used_pct': 0.0}),
+    ('deftrouter', {'amount': 1.25, 'currency': 'USD', 'used_pct': None}),
+])
+def test_end_to_end_balance_reaches_summary_and_key_never_leaves(tmp_path, fake, key_file, monkeypatch,
+                                                               capsys, kind, expected):
+    monkeypatch.setattr(accounts, kind.upper() + '_BALANCE_URL', fake.url)
+    if kind == 'deftrouter':
+        fake.body = b'{"object":"balance","available_credits":12.5,"wallet_credits":50,"key_used_credits":2}'
     projects = tmp_path / 'projects'
     projects.mkdir()
     state = tmp_path / 'state'
@@ -148,7 +184,7 @@ def test_end_to_end_balance_reaches_summary_and_key_never_leaves(tmp_path, fake,
                      'resets_at': now + 2 * 86400}, 'five_hour': None}))
     cfg = {'host': 'example.invalid', 'projects_dir': str(projects), 'meter_file': str(meter),
            'token_file': str(token), 'hide_projects': [], 'accounts_interval_s': 600, 'accounts': [
-               {'id': 'deepseek', 'label': 'DeepSeek', 'kind': 'deepseek', 'key_file': str(key_file)}]}
+               {'id': 'prepaid', 'label': 'Prepaid', 'kind': kind, 'key_file': str(key_file)}]}
     store = server.Store(tmp_path / 'dashboard.db', {'hosts': ['example.invalid'],
                          'token_sha256': hashlib.sha256(TOKEN.encode()).hexdigest()})
     httpd = server.make_server(store, port=0, static_dir=tmp_path)
@@ -166,7 +202,7 @@ def test_end_to_end_balance_reaches_summary_and_key_never_leaves(tmp_path, fake,
         summary_text = request(httpd.server_address[1])[2].decode()
         card = json.loads(summary_text)['accounts'][0]
         assert card['status'] == 'ok'
-        assert card['balance'] == {'amount': 3.83, 'currency': 'USD', 'peak': 3.83, 'used_pct': 0.0}
+        assert card['balance'] == expected
 
         def no_leak(stage):
             out = capsys.readouterr()
@@ -189,7 +225,7 @@ def test_end_to_end_balance_reaches_summary_and_key_never_leaves(tmp_path, fake,
             collector.refresh_accounts(collector.load_config(config), state, force=True)
             assert collector.main(args) == 0
             card = json.loads(request(httpd.server_address[1])[2])['accounts'][0]
-            assert card['error'] == error and card['balance']['amount'] == 3.83
+            assert card['error'] == error and card['balance'] == expected
             no_leak('HTTP %d' % status)
     finally:
         httpd.shutdown()

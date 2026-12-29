@@ -154,6 +154,18 @@ To point an existing card at a different account, give it a new `id`: under the
 old one, the previous account's last numbers show until the next read. A Codex account is read through `codex app-server --stdio`, a Gemini
 account through its `/quota` command; neither uses any model allowance.
 
+For an optional prepaid account, add an entry like this to `accounts`:
+
+```json
+{"id": "prepaid", "label": "Prepaid", "kind": "deftrouter", "key_file": "/path/to/private-key-file"}
+```
+
+Keep the API key on one line in an owner-only file (mode `0600`). The collector
+reads Deftrouter's `GET /v1/balance` on the account timer. It shows the amount
+this key can spend in USD (10 Credits per dollar), after pending reservations
+and key limits. Releasing a reservation can raise that amount, so the card
+omits the percentage spent since the last top-up.
+
 An activity account reads a JSON Lines run log. Each line has `ts` (local time
 with a numeric offset, such as `2026-12-14T16:37:20-0700`), `provider` and `ok`;
 other keys are ignored. The optional cooling-off file holds `{"until": N}` with

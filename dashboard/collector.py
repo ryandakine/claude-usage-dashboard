@@ -97,7 +97,9 @@ def _model_row(model):
 
 
 def _payload_kind(entry):
-    return {'activity': 'activity', 'deepseek': 'balance'}.get(entry['kind'], 'meter')
+    if entry['kind'] in accounts_module.BALANCE_KINDS:
+        return 'balance'
+    return 'activity' if entry['kind'] == 'activity' else 'meter'
 
 
 def _fallback_account(entry):
@@ -350,6 +352,8 @@ def refresh_accounts(config, state_dir, now=None, force=False):
             # A hand run must show every account, so only the timer run has a budget.
             results = accounts_module.refresh_accounts(due, cache, now,
                                                        budget=float('inf') if force else None)
+            # A released reservation can raise a key's allowance without a top-up.
+            track_peak = {entry['id'] for entry in due if entry['kind'] == 'deepseek'}
             with db:
                 for name, result in results.items():
                     at = now if result.at is None else result.at
@@ -359,7 +363,9 @@ def refresh_accounts(config, state_dir, now=None, force=False):
                                   'limits': result.reading.get('limits') or []}
                         if 'balance' in result.reading:
                             balance = result.reading['balance']
-                            stored['balance'] = _with_peak(balance, cache.get(name)) if balance else balance
+                            if balance and name in track_peak:
+                                balance = _with_peak(balance, cache.get(name))
+                            stored['balance'] = balance
                     else:
                         stored = dict(_carried(cache.get(name)), checked_at=at, error=result.error)
                     db.execute('INSERT OR REPLACE INTO account_cache VALUES (?,?)',

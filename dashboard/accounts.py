@@ -42,11 +42,13 @@ SSH_COMMAND_RE = re.compile(r'^[A-Za-z0-9._/~-]{1,200}$')
 PROVIDER_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
 ACCOUNT_KEYS = {'id', 'label', 'kind', 'command', 'ssh_host', 'home', 'log', 'provider',
                  'cooldown_file', 'key_file'}
+BALANCE_KINDS = ('deepseek', 'deftrouter')
 KIND_KEYS = {'gemini': {'id', 'label', 'kind', 'command', 'ssh_host'},
              'codex': {'id', 'label', 'kind', 'command', 'home'},
              'activity': {'id', 'label', 'kind', 'log', 'provider', 'cooldown_file'},
-             'deepseek': {'id', 'label', 'kind', 'key_file'}}
+             **{kind: {'id', 'label', 'kind', 'key_file'} for kind in BALANCE_KINDS}}
 DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance'
+DEFTROUTER_BALANCE_URL = 'https://api.deftrouter.com/v1/balance'
 DECIMAL = re.compile(r'^[0-9]{1,10}(\.[0-9]{1,10})?$')
 
 
@@ -348,12 +350,12 @@ def _read_key(path):
     return key
 
 
-def read_deepseek(key_file, timeout=None, url=None):
-    """Read a DeepSeek prepaid balance. Errors are codes only; the key is never echoed."""
+def _read_balance(key_file, url, timeout, parse):
+    """Fetch one prepaid balance. Errors are codes only; the key is never echoed."""
     key = _read_key(key_file)
     if key is None:
         return Result(error='signed-out')
-    request = urllib.request.Request(url or DEEPSEEK_BALANCE_URL, headers={'Authorization': 'Bearer ' + key,
+    request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + key,
                                                    'Accept': 'application/json'})
     try:
         with _open_url(request, timeout=timeout or READ_TIMEOUT_S) as response:
@@ -370,23 +372,43 @@ def read_deepseek(key_file, timeout=None, url=None):
     if len(raw) > OUTPUT_CAP:
         return Result(error='bad-output')
     try:
-        data = json.loads(raw)
-        available, infos = data['is_available'], data['balance_infos']
-        if type(available) is not bool or not isinstance(infos, list) or not infos:
-            raise ValueError('bad shape')
-        info = next((item for item in infos if isinstance(item, dict) and item.get('currency') == 'USD'),
-                    infos[0])
-        currency, total = info['currency'], info['total_balance']
-        if not isinstance(total, str) or not DECIMAL.fullmatch(total):
-            raise ValueError('bad amount')
-        amount = float(total)
-        if (not isinstance(currency, str) or not core.CURRENCY.fullmatch(currency)
-                or not math.isfinite(amount) or not 0 <= amount <= 1e9):
-            raise ValueError('bad amount')
+        return parse(json.loads(raw))
     except (ValueError, KeyError, TypeError, IndexError, RecursionError):
         return Result(error='bad-output')
+
+
+def _deepseek_balance(data):
+    available, infos = data['is_available'], data['balance_infos']
+    if type(available) is not bool or not isinstance(infos, list) or not infos:
+        raise ValueError('bad shape')
+    info = next((item for item in infos if isinstance(item, dict) and item.get('currency') == 'USD'),
+                infos[0])
+    currency, total = info['currency'], info['total_balance']
+    if not isinstance(total, str) or not DECIMAL.fullmatch(total):
+        raise ValueError('bad amount')
+    amount = float(total)
+    if (not isinstance(currency, str) or not core.CURRENCY.fullmatch(currency)
+            or not math.isfinite(amount) or not 0 <= amount <= 1e9):
+        raise ValueError('bad amount')
     return Result({'blocked': not available, 'limits': [],
                    'balance': {'amount': amount, 'currency': currency}})
+
+
+def read_deepseek(key_file, timeout=None, url=None):
+    return _read_balance(key_file, url or DEEPSEEK_BALANCE_URL, timeout, _deepseek_balance)
+
+
+def _deftrouter_balance(data):
+    # This key's spendable Credits already exclude reservations and respect its limit.
+    credits = data['available_credits']
+    if data['object'] != 'balance' or not _finite(credits) or not 0 <= credits <= 1e10:
+        raise ValueError('bad balance')
+    return Result({'blocked': credits == 0, 'limits': [],
+                   'balance': {'amount': credits / 10, 'currency': 'USD'}})
+
+
+def read_deftrouter(key_file, timeout=None):
+    return _read_balance(key_file, DEFTROUTER_BALANCE_URL, timeout, _deftrouter_balance)
 
 
 def _activity_entry(activity, error=None):
@@ -515,7 +537,7 @@ def _config_reason(config):
                     return 'command is not safe to pass through ssh'
         if kind == 'codex' and (not isinstance(entry.get('home'), str) or not entry['home']):
             return 'invalid codex home'
-        if kind == 'deepseek' and (not isinstance(entry.get('key_file'), str) or not entry['key_file']):
+        if kind in BALANCE_KINDS and (not isinstance(entry.get('key_file'), str) or not entry['key_file']):
             return 'invalid key file'
         if kind == 'activity':
             if not isinstance(entry.get('log'), str) or not entry['log']:
@@ -545,7 +567,7 @@ def prepare_accounts(config):
             item['command'] = os.path.expanduser(item['command'])
         if item['kind'] == 'codex':
             item['home'] = os.path.expanduser(item['home'])
-        elif item['kind'] == 'deepseek':
+        elif item['kind'] in BALANCE_KINDS:
             item['key_file'] = os.path.expanduser(item['key_file'])
         elif item['kind'] == 'activity':
             item['log'] = os.path.expanduser(item['log'])
@@ -564,6 +586,8 @@ def read_account(entry, timeout=None):
             return read_codex(entry['command'], entry['home'], timeout)
         if entry['kind'] == 'deepseek':
             return read_deepseek(entry['key_file'], timeout)
+        if entry['kind'] == 'deftrouter':
+            return read_deftrouter(entry['key_file'], timeout)
         return read_activity(entry['log'], entry['provider'], entry.get('cooldown_file'))
     except Exception:
         return Result(error='failed')
